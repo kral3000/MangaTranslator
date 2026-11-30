@@ -2531,6 +2531,7 @@ def clean_speech_bubbles(
                         )
                         or [],
                         "conjoined_child_overlay_only": conjoined_child_overlay_only,
+                        "conjoined_parent_cleaning": conjoined_parent_cleaning,
                         "conjoined_child_lama_eligible": (
                             conjoined_child_lama_eligible
                         ),

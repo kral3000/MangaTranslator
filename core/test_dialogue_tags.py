@@ -77,6 +77,35 @@ class DialogueTagsTest(unittest.TestCase):
                 session = load_session(path)
                 self.assertEqual([region["translation"] for region in session["regions"]], expected_texts)
 
+    def test_punctuation_uses_its_lobe_when_conjoined_cleaning_erased_the_marks(self):
+        punctuation, dialogue = (1, 1, 15, 18), (9, 1, 22, 18)
+        original = Image.new("RGB", (24, 20), "black")
+        cleaned = Image.new("RGB", original.size, "white")
+        parent_mask = np.zeros((20, 24), dtype=np.uint8)
+        parent_mask[9, 5:19] = 255
+        dialogue_mask = np.zeros_like(parent_mask)
+        dialogue_mask[9, 11:19] = 255
+        child_mask = np.zeros_like(parent_mask)
+        child_mask[9, 5:14] = 255
+        bubbles = [
+            {"bbox": punctuation, "skip_render": True, "skip_reason": "source_punctuation_only"},
+            {"bbox": dialogue},
+        ]
+        processed = [
+            {"bbox": (1, 1, 22, 18), "clean_mask": parent_mask, "conjoined_parent_cleaning": True},
+            {
+                "bbox": punctuation,
+                "clean_mask": np.zeros_like(parent_mask),
+                "base_mask": child_mask,
+                "conjoined_child_overlay_only": True,
+            },
+            {"bbox": dialogue, "clean_mask": dialogue_mask, "conjoined_child_overlay_only": True},
+        ]
+        restored = _restore_punctuation_only_speech(cleaned, original, bubbles, processed)
+        expected = np.full((20, 24, 3), 255, dtype=np.uint8)
+        expected[9, 5:11] = 0
+        np.testing.assert_array_equal(restored, expected)
+
     def test_shouting_is_recognized_as_dialogue_and_removed_before_drawing(self):
         self.assertEqual(extract_translation_tag("<BS>그만해!</BS>"), ("BS", "그만해!"))
         self.assertIn("BS", INSIDE_BUBBLE_RENDER_TAGS)

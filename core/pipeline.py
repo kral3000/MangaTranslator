@@ -11065,12 +11065,25 @@ def _restore_punctuation_only_speech(image, original, items, processed_bubbles):
     restore = np.zeros((image.height, image.width), dtype=bool)
     protected_masks = []
     for info in processed_bubbles:
+        if info.get("conjoined_parent_cleaning"):
+            # This shared mask can cover both the preserved and translated lobes.
+            continue
         mask = info.get("lama_inpaint_mask") if info.get("inpainted") else info.get("clean_mask")
         if mask is None:
             mask = info.get("clean_mask")
+        bbox = tuple(info["bbox"])
+        preserve = bbox in punctuation_boxes
+        if preserve and info.get("conjoined_child_overlay_only"):
+            # The shared parent and residual passes can erase more than the
+            # child's own text mask. Restore within the child's segmented lobe.
+            child_mask = _normalize_restore_mask(info.get("base_mask"), image.size)
+            clipped = _clip_bbox_to_image(bbox, image.size)
+            if child_mask is not None and clipped is not None:
+                x1, y1, x2, y2 = clipped
+                restore[y1:y2, x1:x2] |= child_mask[y1:y2, x1:x2]
         if mask is None:
             continue
-        if tuple(info["bbox"]) in punctuation_boxes:
+        if preserve:
             restore |= mask > 0
         else:
             protected_masks.append(mask)
