@@ -11,16 +11,21 @@ from .editor_paths import editor_session_context_label, related_edit_session_pat
 from .editor_batch_progress import read_editor_batches
 
 
-@lru_cache(maxsize=4096)
+# Keep one complete scan. A fixed-size LRU misses every page on sequential
+# refreshes once a library grows just beyond its capacity.
+_last_scan = {}
+
+
+@lru_cache(maxsize=128)
 def _read_editor_session_summary(path: Path, modified_ns: int, size: int) -> Dict[str, Any]:
-    """Cache only list metadata; a file revision invalidates its entry."""
+    """Small cache for the recent list and individual history lookups."""
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("invalid session")
     summary = {
         key: data.get(key)
         for key in (
-            "source_display_path", "translated_image_path", "source_image_path",
+            "source_display_path", "translated_image_path", "source_image_path", "overwrite_target_path",
             "editor_session_group", "editor_character_profile_name",
             "editor_source_folder_name",
         )
@@ -79,10 +84,15 @@ def discover_existing_editor_sessions(
     paths = [path for key, path in session_paths.items() if key not in managed]
     if recent_files is not None:
         paths = sorted(paths, key=lambda p: files[str(p).casefold()][1].st_mtime_ns, reverse=True)[:recent_files]
+    global _last_scan
+    previous = _last_scan
+    summaries = {}
     for path in paths:
         try:
             stat = files[str(path).casefold()][1]
-            data = _read_editor_session_summary(path, stat.st_mtime_ns, stat.st_size)
+            revision = (path, stat.st_mtime_ns, stat.st_size)
+            data = previous.get(revision) or _read_editor_session_summary(*revision)
+            summaries[revision] = data
             display_name = str(data.get("source_display_path") or "").strip()
             if not display_name:
                 source = str(
@@ -96,6 +106,9 @@ def discover_existing_editor_sessions(
         except Exception:
             invalid_count += 1
 
+    if recent_files is None:
+        _last_scan = summaries
+    by_path = {path: data for (path, _, _), data in summaries.items()}
     groups: Dict[tuple[str, ...], List[Path]] = {}
     group_positions: Dict[tuple[str, ...], Dict[str, int]] = {}
     related_cache: Dict[tuple[str, ...], List[Path]] = {}
@@ -116,7 +129,9 @@ def discover_existing_editor_sessions(
         cache_key = (str(collection).casefold(),)
         if cache_key in related_cache:
             continue
-        candidates = related_edit_session_paths(path, data, include_batch=False)
+        candidates = related_edit_session_paths(
+            path, data, include_batch=False, summaries=by_path
+        )
         related_cache[cache_key] = [
             candidate
             for candidate in candidates

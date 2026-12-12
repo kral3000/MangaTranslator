@@ -36,14 +36,12 @@ class EditorRenderCacheTest(TestCase):
         path = self.root / "page.bmp"
         Image.new("RGB", (8, 8), "red").save(path)
         original_stat = path.stat()
-        first_identity = editor._image_cache_identity(path, (8, 8))
-        editor._read_editor_image(path)
+        self.assertEqual(editor._read_editor_image(path).getpixel((0, 0)), (255, 0, 0, 255))
         Image.new("RGB", (8, 8), "blue").save(path)
         os.utime(path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
         self.assertEqual(path.stat().st_size, original_stat.st_size)
         self.assertEqual(path.stat().st_mtime_ns, original_stat.st_mtime_ns)
         self.assertEqual(editor._read_editor_image(path).getpixel((0, 0)), (0, 0, 255, 255))
-        self.assertNotEqual(first_identity, editor._image_cache_identity(path, (8, 8)))
 
     def test_cache_is_bounded_and_mode_specific(self):
         paths = [self.root / f"{i}.png" for i in range(2)]
@@ -177,3 +175,48 @@ class EditorRenderCacheTest(TestCase):
             mask.write_bytes(original_mask)
             editor.render_session_image(session)
             self.assertEqual(renderer.call_count, 2)
+
+    def test_edit_reuses_unchanged_ink_and_keeps_layout_metadata(self):
+        base, font = self.root / "base.png", self.root / "test.ttf"
+        Image.new("RGBA", (20, 20), "white").save(base)
+        font.write_bytes(b"fixture")
+        session = {
+            "inpainted_image_path": str(base),
+            "inpainted_background_text_free": True,
+            "regions": [
+                {"bbox": [x, 2, x + 8, 10], "translation": text, "render": {"font_dir": str(font)}}
+                for x, text in ((1, "first"), (10, "second"))
+            ],
+        }
+
+        def draw(size, region, index, errors):
+            layer = Image.new("RGBA", size)
+            layer.putpixel((index, 2), (len(region["translation"]), 0, 0, 255))
+            layer.info["font_size"] = index + 10
+            return layer
+
+        with patch.object(editor, "_render_region_layer", side_effect=draw) as render:
+            first, _ = editor.render_session_image(session)
+            session["regions"][0]["translation"] = "changed"
+            second, errors = editor.render_session_image(session)
+            self.assertFalse(errors)
+            self.assertEqual(render.call_count, 3)
+            self.assertEqual(first.info["font_size"], 12)
+            self.assertEqual(second.info, first.info)
+            self.assertNotEqual(first.getpixel((1, 2)), second.getpixel((1, 2)))
+            self.assertEqual(first.getpixel((2, 2)), second.getpixel((2, 2)))
+
+    def test_region_cache_does_not_keep_ink_if_mask_changed_during_render(self):
+        mask = self.root / "mask.bmp"
+        mask.write_bytes(b"before")
+        region = {"translation": "ink", "use_mask": True, "mask_path": str(mask)}
+
+        def draw(size, region, index, errors):
+            mask.write_bytes(b"during")
+            return Image.new("RGBA", size, "red")
+
+        with patch.object(editor, "_render_region_layer", side_effect=draw) as render:
+            editor._cached_region_patch((10, 10), region, 1)
+            mask.write_bytes(b"before")
+            editor._cached_region_patch((10, 10), region, 1)
+            self.assertEqual(render.call_count, 2)

@@ -17,7 +17,7 @@ from core.config import (
     MangaTranslatorConfig,
     normalize_outside_text_processing_mode,
 )
-from core.image.image_utils import cv2_to_pil, pil_to_cv2, process_bubble_image_cached
+from core.image.image_utils import binary_mask_rect, cv2_to_pil, pil_to_cv2, process_bubble_image_cached
 from core.image.inpaint_composite import finish_outside_inpaint
 from core.image.inpainting import FluxKleinInpainter, FluxKontextInpainter
 from core.image.ocr_detection import OutsideTextDetector, extract_text_with_manga_ocr
@@ -1614,17 +1614,19 @@ def _bbox_from_mask(
     img_h: int,
     padding: int = 0,
 ) -> Optional[Tuple[int, int, int, int]]:
-    ys, xs = np.where(mask)
-    if xs.size == 0 or ys.size == 0:
+    if mask.dtype not in (np.uint8, np.bool_):
+        mask = mask != 0
+    x, y, w, h = binary_mask_rect(mask)
+    if not w:
         return None
     try:
         pad = max(0, int(padding))
     except (TypeError, ValueError):
         pad = 0
-    x1 = max(0, int(xs.min()) - pad)
-    y1 = max(0, int(ys.min()) - pad)
-    x2 = min(img_w, int(xs.max()) + 1 + pad)
-    y2 = min(img_h, int(ys.max()) + 1 + pad)
+    x1 = max(0, x - pad)
+    y1 = max(0, y - pad)
+    x2 = min(img_w, x + w + pad)
+    y2 = min(img_h, y + h + pad)
     if x2 <= x1 or y2 <= y1:
         return None
     return x1, y1, x2, y2

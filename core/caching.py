@@ -36,19 +36,17 @@ class UnifiedCache:
         """
         if image.mode == "RGBA":
             rgb_image = Image.new("RGB", image.size, (255, 255, 255))
-            rgb_image.paste(image, mask=image.split()[-1])
+            rgb_image.paste(image, mask=image.getchannel("A"))
             data_image = rgb_image
-        elif image.mode == "L":
-            data_image = image
         else:
             data_image = image
 
         metadata = (
             f"{data_image.mode}_{data_image.size[0]}_{data_image.size[1]}".encode()
         )
-        image_bytes = data_image.tobytes()
-        digest = hashlib.sha256(metadata + image_bytes).hexdigest()
-        return digest[:16]
+        digest = hashlib.sha256(metadata)
+        digest.update(data_image.tobytes())
+        return digest.hexdigest()[:16]
 
     def _hash_numpy(self, array: np.ndarray) -> str:
         """Compute strict SHA256 hash of numpy array contents.
@@ -63,8 +61,9 @@ class UnifiedCache:
             return hashlib.sha256(b"empty_array").hexdigest()[:16]
 
         metadata = f"{array.shape}_{array.dtype}".encode()
-        combined_data = metadata + array.tobytes()
-        return hashlib.sha256(combined_data).hexdigest()[:16]
+        digest = hashlib.sha256(metadata)
+        digest.update(array if array.flags.c_contiguous and array.dtype.kind in "buif" else array.tobytes())
+        return digest.hexdigest()[:16]
 
     def _hash_dict(self, data: Dict) -> str:
         """Compute hash of dictionary.

@@ -68,6 +68,21 @@ class ExistingEditorSessionDiscoveryTest(TestCase):
                 path.unlink()
                 self.assertEqual(_discover_existing_editor_sessions(root), ([], 0))
 
+    def test_large_refresh_reuses_the_previous_scan_after_a_recent_preview(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            stat = root.stat()
+            paths = [root / f"{i}_edit_session.json" for i in range(4100)]
+            files = {str(p).casefold(): (p, stat) for p in paths}
+            summary = json.dumps({"editor_session_group": ["one"], "regions": []})
+            with patch.object(Path, "read_text", return_value=summary) as read:
+                full = _discover_existing_editor_sessions(root, files=files)
+                self.assertEqual(read.call_count, len(paths))
+                read.reset_mock()
+                _discover_existing_editor_sessions(root, files=files, recent_files=96)
+                self.assertEqual(_discover_existing_editor_sessions(root, files=files), full)
+                read.assert_not_called()
+
     def test_legacy_import_is_discovered_once_per_folder(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

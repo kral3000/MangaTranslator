@@ -109,10 +109,12 @@ def _stored_image_sort_text(
 def _editor_session_sort_text(
     path: Path,
     collection_root: Optional[Path] = None,
+    session: Optional[Dict[str, Any]] = None,
 ) -> str:
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            session = json.load(f)
+        if session is None:
+            with open(path, "r", encoding="utf-8") as f:
+                session = json.load(f)
 
         display_path = str(session.get("source_display_path") or "").strip()
         if display_path:
@@ -157,6 +159,7 @@ def related_edit_session_paths(
     session: Optional[Dict[str, Any]] = None,
     *,
     include_batch: bool = True,
+    summaries: Optional[Dict[Path, Dict[str, Any]]] = None,
 ) -> List[Path]:
     """Return linked batch/import sessions, with a directory fallback for older runs."""
     current = Path(str(session_path or "")).resolve()
@@ -203,13 +206,16 @@ def related_edit_session_paths(
             positions.setdefault(key, index)
 
     def session_sort_key(path: Path):
-        path_key = str(path.resolve()).casefold()
+        path_key = str(path).casefold()
+        summary = summaries.get(path) if summaries is not None else None
         return (
-            _natural_sort_key(_editor_session_sort_text(path, collection_root)),
+            _natural_sort_key(_editor_session_sort_text(path, collection_root, summary)),
             positions.get(path_key, 0),
             _natural_sort_key(path.name),
         )
 
+    if len(unique) == 1 and current in unique.values():
+        return [current]
     ordered = sorted(unique.values(), key=session_sort_key)
     if current in ordered:
         return ordered

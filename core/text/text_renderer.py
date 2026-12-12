@@ -838,6 +838,7 @@ def render_text_skia(
     auto_vertical_ignore_word_count: bool = False,
     horizontal_compare_bbox: Optional[Tuple[int, int, int, int]] = None,
     vertical_compare_bbox: Optional[Tuple[int, int, int, int]] = None,
+    transparent_layer: bool = False,
 ) -> Image.Image:
     """
     Fits and renders text within a bounding box using Skia and HarfBuzz.
@@ -859,6 +860,7 @@ def render_text_skia(
 
     Args:
         pil_image: PIL Image object to draw onto.
+        transparent_layer: The caller supplied a blank RGBA layer for editor text.
         text: Text to render.
         bbox: Bounding box coordinates (x1, y1, x2, y2).
         font_dir: Directory containing font files.
@@ -2159,7 +2161,6 @@ def render_text_skia(
         crop_x2 = min(img_width, x2)
         crop_y2 = min(img_height, y2)
 
-        cropped_region = pil_image.crop((crop_x1, crop_y1, crop_x2, crop_y2))
         crop_width = crop_x2 - crop_x1
         crop_height = crop_y2 - crop_y1
 
@@ -2167,9 +2168,6 @@ def render_text_skia(
         factor = config.supersampling_factor
         scaled_width = int(crop_width * factor)
         scaled_height = int(crop_height * factor)
-        upscaled_region = cropped_region.resize(
-            (scaled_width, scaled_height), Image.Resampling.LANCZOS
-        )
 
         # Scale coordinates relative to bbox origin
         scaled_target_center_x = (target_center_x - crop_x1) * factor
@@ -2247,7 +2245,16 @@ def render_text_skia(
 
         # Create Skia surface from upscaled region
         try:
-            scaled_surface = pil_to_skia_surface(upscaled_region)
+            if transparent_layer:
+                # The editor supplies an empty canvas. Scaling blank pixels is redundant.
+                scaled_surface = skia.Surface(scaled_width, scaled_height)
+                scaled_surface.getCanvas().clear(skia.ColorTRANSPARENT)
+            else:
+                cropped_region = pil_image.crop((crop_x1, crop_y1, crop_x2, crop_y2))
+                upscaled_region = cropped_region.resize(
+                    (scaled_width, scaled_height), Image.Resampling.LANCZOS
+                )
+                scaled_surface = pil_to_skia_surface(upscaled_region)
         except RenderingError as e:
             raise RenderingError(f"Scaled surface preparation failed: {e}") from e
 

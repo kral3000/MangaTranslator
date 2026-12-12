@@ -138,7 +138,7 @@ def _normalize_mask(mask: np.ndarray) -> np.ndarray:
     """
     if mask.dtype != np.uint8:
         mask = mask.astype(np.uint8)
-    return np.where(mask > 0, 255, 0).astype(np.uint8)
+    return (mask > 0).astype(np.uint8) * 255
 
 
 def _is_confident_white_conjoined_parent(
@@ -1533,7 +1533,7 @@ def _build_adaptive_shrink_mask(
     dist_map = cv2.distanceTransform(
         roi_mask, cv2.DIST_L2, DISTANCE_TRANSFORM_MASK_SIZE
     )
-    shrunk = np.where(dist_map >= roi_shrink_px, 255, 0).astype(np.uint8)
+    shrunk = (dist_map >= roi_shrink_px).astype(np.uint8) * 255
 
     x1, y1, x2, y2 = detection_bbox
     h, w = roi_mask.shape[:2]
@@ -1652,18 +1652,14 @@ def process_single_bubble(
         )
 
         roi_mask = cv2.dilate(base_mask, dilation_kernel, iterations=1)
-        roi_gray = np.zeros_like(img_gray)
-        roi_indices = roi_mask == 255
-        roi_gray[roi_indices] = img_gray[roi_indices]
+        roi_gray = cv2.bitwise_and(img_gray, img_gray, mask=roi_mask)
 
         # Invert for black bubbles to detect text properly
         roi_for_thresholding = (
             cv2.bitwise_not(roi_gray) if is_black_bubble else roi_gray
         )
-        thresholded_roi = np.zeros_like(img_gray)
-
         if use_otsu_threshold:
-            roi_pixels_for_otsu = roi_for_thresholding[roi_indices]
+            roi_pixels_for_otsu = roi_for_thresholding[roi_mask == 255]
             thresh_val, _ = cv2.threshold(
                 roi_pixels_for_otsu, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
             )
@@ -1690,12 +1686,16 @@ def process_single_bubble(
                 processing_scale=processing_scale,
             )
         else:
+            # Distance is zero outside the ROI. Include the nearest background
+            # pixels but preserve OpenCV's image-edge behavior where it touches the page.
+            x, y, w, h = cv2.boundingRect(roi_mask)
+            window = np.s_[max(y - 1, 0):y + h + 1, max(x - 1, 0):x + w + 1]
             dist_map = cv2.distanceTransform(
-                roi_mask, cv2.DIST_L2, DISTANCE_TRANSFORM_MASK_SIZE
+                roi_mask[window], cv2.DIST_L2, DISTANCE_TRANSFORM_MASK_SIZE
             )
-            shrunk_roi_mask = np.where(dist_map >= float(roi_shrink_px), 255, 0).astype(
-                np.uint8
-            )
+            shrink = float(roi_shrink_px)
+            shrunk_roi_mask = np.full_like(roi_mask, 255 if shrink <= 0 else 0)
+            shrunk_roi_mask[window] = (dist_map >= shrink).astype(np.uint8) * 255
         thresholded_roi = cv2.bitwise_and(thresholded_roi, shrunk_roi_mask)
 
         # Use eroded mask to avoid erasing bubble outlines
@@ -1749,6 +1749,10 @@ def process_single_bubble(
                 x, y, w, h = cv2.boundingRect(largest_contour)
                 text_bbox = (x, y, x + w, y + h)
 
+                if classify_colored or image_bgr is not None:
+                    text_mask = cv2.bitwise_and(
+                        cv2.bitwise_not(thresholded_roi), shrunk_roi_mask
+                    )
                 if classify_colored:
                     # Sample bubble interior excluding exact text pixels and outline to determine if colored
                     interior_sampling_mask = cv2.erode(
@@ -1756,9 +1760,6 @@ def process_single_bubble(
                     )
                     raw_interior_values = img_gray[interior_sampling_mask == 255]
                     sampling_mask = interior_sampling_mask.copy()
-                    text_mask = cv2.bitwise_and(
-                        cv2.bitwise_not(thresholded_roi), shrunk_roi_mask
-                    )
                     text_mask_dilated = cv2.dilate(
                         text_mask, np.ones((3, 3), np.uint8), iterations=1
                     )
@@ -1961,9 +1962,6 @@ def process_single_bubble(
 
                 text_color_bgr = None
                 if image_bgr is not None:
-                    text_mask = cv2.bitwise_and(
-                        cv2.bitwise_not(thresholded_roi), shrunk_roi_mask
-                    )
                     sample_mask = cv2.erode(
                         text_mask, np.ones((3, 3), np.uint8), iterations=1
                     )

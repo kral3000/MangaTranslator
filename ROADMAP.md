@@ -1,21 +1,6 @@
 # MangaTranslatorKo 로드맵
 
-## 운영 원칙
-
-- `local-customizations` 브랜치를 안정 기준으로 두고, 큰 기능은 전용 브랜치에서 개발한다.
-- 원본 `upstream` 업데이트는 자동으로 합치지 않는다.
-- 한 번에 한 문제만 고치고, 같은 샘플로 변경 전후를 비교한다.
-- 커밋에는 `Committed-By: Codex` 또는 `Committed-By: Claude Code`를 남긴다.
-- **설정으로 되는지 먼저 확인하고, 안 되면 그때 코드를 고친다.**
-- **신호 정확도를 먼저 재고, 배선은 그다음에 한다.** (방점 작업에서 효과가 확인된 순서)
-
-## 의존 문서
-
-- 무추론 투스탭 번역기 기능 작업은 [`무추론 투스탭 번역기에 대한 기능 업데이트 대작전.md`](./무추론%20투스탭%20번역기에%20대한%20기능%20업데이트%20대작전.md)를 기준으로 진행한다.
-- 작업 로그와 협업 규칙은 [`COLLABORATION.md`](./COLLABORATION.md)에 있다.
-- 고급 편집기 화면 방향은 [`.impeccable/surfaces/advanced-editor-launcher-py.md`](./.impeccable/surfaces/advanced-editor-launcher-py.md)를 기준으로 한다.
-
----
+과거 계획과 결정 기록이다. 현재 설정과 식자 진단은 [개발 참고 사항](./COLLABORATION.md), 편집기 화면은 [화면 브리프](./.impeccable/surfaces/advanced-editor-launcher-py.md)를 참고한다. 원본 upstream 변경은 자동 병합하지 않는다.
 
 ## A. 설정만으로 되는 것 (코드 변경 없음)
 

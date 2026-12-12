@@ -16,7 +16,7 @@ from core.config import (
     calculate_reasoning_budget,
     should_process_outside_text_tag,
 )
-from core.image.image_utils import cv2_to_pil, pil_to_cv2, process_bubble_image_cached
+from core.image.image_utils import binary_mask_rect, cv2_to_pil, pil_to_cv2, process_bubble_image_cached
 from core.image.ocr_detection import (
     extract_text_with_manga_ocr,
     extract_text_with_paddle_ocr_vl,
@@ -4495,10 +4495,9 @@ def prepare_bubble_images_for_translation(
             if _ma.ndim == 3:
                 _ma = _ma[..., 0]
             if _ma.ndim == 2:
-                _rows, _cols = np.where(_ma > 0)
-                if _rows.size and _cols.size:
-                    mx1, my1 = int(_cols.min()), int(_rows.min())
-                    mx2, my2 = int(_cols.max()) + 1, int(_rows.max()) + 1
+                mx1, my1, mw, mh = binary_mask_rect(_ma)
+                if mw:
+                    mx2, my2 = mx1 + mw, my1 + mh
                     x1 = min(x1, mx1)
                     y1 = min(y1, my1)
                     x2 = max(x2, mx2)

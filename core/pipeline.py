@@ -46,10 +46,10 @@ from .editor_session import (
 from .image.cleaning import clean_speech_bubbles, retry_cleaning_with_otsu
 from .image.detection import detect_panels, detect_speech_bubbles
 from .image.image_utils import (
-    CONSTRICTED_CENTROID_POLE_RATIO,
+    binary_mask_rect,
     convert_image_to_target_mode,
     cv2_to_pil,
-    has_multiple_deep_lobes,
+    measure_mask_layout,
     pil_to_cv2,
     resize_to_max_side,
     save_image_with_compression,
@@ -623,17 +623,12 @@ def _bbox_from_binary_mask(mask: np.ndarray, fallback_bbox=None) -> Tuple[int, i
     mask_arr = np.asarray(mask)
     if mask_arr.ndim == 3:
         mask_arr = mask_arr[..., 0]
-    ys, xs = np.where(mask_arr > 0)
-    if ys.size == 0 or xs.size == 0:
-        if fallback_bbox is None:
-            return (0, 0, 0, 0)
-        return tuple(int(round(v)) for v in fallback_bbox)
-    return (
-        int(xs.min()),
-        int(ys.min()),
-        int(xs.max()) + 1,
-        int(ys.max()) + 1,
-    )
+    x, y, w, h = binary_mask_rect(mask_arr)
+    if w:
+        return x, y, x + w, y + h
+    if fallback_bbox is None:
+        return (0, 0, 0, 0)
+    return tuple(int(round(v)) for v in fallback_bbox)
 
 
 def _conjoined_parent_group_key(
@@ -648,9 +643,8 @@ def _conjoined_parent_group_key(
     mask_bool = _normalize_restore_mask(parent_mask, image_size)
     if mask_bool is None or not np.any(mask_bool):
         return None
-    mask_u8 = np.where(mask_bool, 255, 0).astype(np.uint8)
-    parent_bbox = _bbox_from_binary_mask(mask_u8, bubble.get("bbox"))
-    parent_area = int(np.count_nonzero(mask_u8))
+    parent_bbox = _bbox_from_binary_mask(mask_bool, bubble.get("bbox"))
+    parent_area = int(np.count_nonzero(mask_bool))
     return (*parent_bbox, parent_area)
 
 
@@ -7999,76 +7993,28 @@ def _safe_area_dimensions_for_mask(
     padding_pixels: float,
     image_size: Tuple[int, int],
 ) -> Optional[Tuple[float, float]]:
-    mask_bool = _normalize_restore_mask(mask, image_size)
-    if mask_bool is None or not np.any(mask_bool):
+    layout = _probe_mask_layout(mask, padding_pixels, image_size, return_mask=False)
+    if layout is None:
         return None
+    return float(layout[0][2]), float(layout[0][3])
 
+
+def _probe_mask_layout(mask, padding_pixels, image_size, *, return_mask):
+    try:
+        array = np.asarray(mask)
+        if array.ndim == 3:
+            array = array[..., 0]
+        if array.shape != (image_size[1], image_size[0]):
+            return None
+        if array.dtype not in (np.uint8, np.bool_):
+            array = array > 0
+    except (TypeError, ValueError, IndexError):
+        return None
     try:
         padding = max(0.0, float(padding_pixels))
     except (TypeError, ValueError):
         padding = 0.0
-
-    mask_u8 = np.where(mask_bool, 255, 0).astype(np.uint8)
-    padded_mask = np.zeros(
-        (mask_u8.shape[0] + 2, mask_u8.shape[1] + 2), dtype=np.uint8
-    )
-    padded_mask[1:-1, 1:-1] = mask_u8
-    distance_map = cv2.distanceTransform(
-        padded_mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-    )[1:-1, 1:-1]
-    safe_area_mask = (distance_map >= padding).astype(np.uint8) * 255
-    if not np.any(safe_area_mask):
-        return None
-
-    moments = cv2.moments(safe_area_mask)
-    if moments["m00"] == 0:
-        return None
-
-    centroid_x = moments["m10"] / moments["m00"]
-    centroid_y = moments["m01"] / moments["m00"]
-    _, max_val, _, max_loc = cv2.minMaxLoc(distance_map)
-    mask_h, mask_w = safe_area_mask.shape
-    cx = max(0, min(int(round(centroid_x)), mask_w - 1))
-    cy = max(0, min(int(round(centroid_y)), mask_h - 1))
-    if (
-        max_val > 0
-        and distance_map[cy, cx] < max_val * CONSTRICTED_CENTROID_POLE_RATIO
-        and has_multiple_deep_lobes(distance_map, max_val)
-    ):
-        centroid_x, centroid_y = float(max_loc[0]), float(max_loc[1])
-        cx = max(0, min(int(round(centroid_x)), mask_w - 1))
-        cy = max(0, min(int(round(centroid_y)), mask_h - 1))
-
-    if safe_area_mask[cy, cx] != 255:
-        safe_pixels = np.argwhere(safe_area_mask == 255)
-        if safe_pixels.size == 0:
-            return None
-        distances = np.sqrt(
-            (safe_pixels[:, 0] - centroid_y) ** 2
-            + (safe_pixels[:, 1] - centroid_x) ** 2
-        )
-        nearest_idx = int(np.argmin(distances))
-        cy, cx = safe_pixels[nearest_idx]
-
-    left_zeros = np.where(safe_area_mask[cy, 0:cx] == 0)[0]
-    right_zeros = np.where(safe_area_mask[cy, cx:] == 0)[0]
-    up_zeros = np.where(safe_area_mask[0:cy, cx] == 0)[0]
-    down_zeros = np.where(safe_area_mask[cy:, cx] == 0)[0]
-
-    dist_to_left = cx - (left_zeros.max() if left_zeros.size > 0 else 0)
-    dist_to_right = right_zeros.min() if right_zeros.size > 0 else mask_w - cx
-    dist_to_top = cy - (up_zeros.max() if up_zeros.size > 0 else 0)
-    dist_to_bottom = down_zeros.min() if down_zeros.size > 0 else mask_h - cy
-
-    min_width_dist = min(dist_to_left, dist_to_right)
-    min_height_dist = min(dist_to_top, dist_to_bottom)
-    safe_width_base = min_width_dist - 1 if min_width_dist > 1 else min_width_dist
-    safe_height_base = min_height_dist - 1 if min_height_dist > 1 else min_height_dist
-    safe_w = float(2 * max(0, safe_width_base))
-    safe_h = float(2 * max(0, safe_height_base))
-    if safe_w <= 0 or safe_h <= 0:
-        return None
-    return safe_w, safe_h
+    return measure_mask_layout(array, padding, padding, mode="recenter" if return_mask else "dimensions")
 
 
 def _guard_conjoined_child_layout_mask(
@@ -8270,7 +8216,7 @@ def _clip_simple_neighbor_intruding_mask(
     if clipped_px < max(64, int(round(float(bbox_area) * 0.12))):
         return mask, False
 
-    original_bbox = _bbox_from_binary_mask(np.where(mask_bool, 255, 0).astype(np.uint8), clipped_bbox)
+    original_bbox = _bbox_from_binary_mask(mask_bool, clipped_bbox)
     clipped_mask = np.where(clipped_mask_bool, 255, 0).astype(np.uint8)
     clipped_mask_bbox = _bbox_from_binary_mask(clipped_mask, clipped_bbox)
     log_message(
@@ -8787,81 +8733,14 @@ def _safe_area_box_for_mask(
     padding_pixels: float,
     image_size: Tuple[int, int],
 ) -> Optional[Tuple[Tuple[int, int, int, int], Tuple[float, float], np.ndarray]]:
-    mask_bool = _normalize_restore_mask(mask, image_size)
-    if mask_bool is None or not np.any(mask_bool):
+    layout = _probe_mask_layout(mask, padding_pixels, image_size, return_mask=True)
+    if layout is None:
         return None
-
-    try:
-        padding = max(0.0, float(padding_pixels))
-    except (TypeError, ValueError):
-        padding = 0.0
-
-    mask_u8 = np.where(mask_bool, 255, 0).astype(np.uint8)
-    padded_mask = np.zeros(
-        (mask_u8.shape[0] + 2, mask_u8.shape[1] + 2), dtype=np.uint8
-    )
-    padded_mask[1:-1, 1:-1] = mask_u8
-    distance_map = cv2.distanceTransform(
-        padded_mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-    )[1:-1, 1:-1]
-    safe_area_mask = distance_map >= padding
-    if not np.any(safe_area_mask):
+    box, center, _, safe_mask = layout
+    x, y, w, h = box
+    if x < 0 or y < 0 or x + w > image_size[0] or y + h > image_size[1]:
         return None
-
-    moments = cv2.moments(np.where(safe_area_mask, 255, 0).astype(np.uint8))
-    if moments["m00"] == 0:
-        return None
-
-    centroid_x = moments["m10"] / moments["m00"]
-    centroid_y = moments["m01"] / moments["m00"]
-    _, max_val, _, max_loc = cv2.minMaxLoc(distance_map)
-    mask_h, mask_w = safe_area_mask.shape
-    cx = max(0, min(int(round(centroid_x)), mask_w - 1))
-    cy = max(0, min(int(round(centroid_y)), mask_h - 1))
-    if max_val > 0 and distance_map[cy, cx] < max_val * 0.70:
-        centroid_x, centroid_y = float(max_loc[0]), float(max_loc[1])
-        cx = max(0, min(int(round(centroid_x)), mask_w - 1))
-        cy = max(0, min(int(round(centroid_y)), mask_h - 1))
-
-    if not safe_area_mask[cy, cx]:
-        safe_pixels = np.argwhere(safe_area_mask)
-        if safe_pixels.size == 0:
-            return None
-        distances = np.sqrt(
-            (safe_pixels[:, 0] - centroid_y) ** 2
-            + (safe_pixels[:, 1] - centroid_x) ** 2
-        )
-        nearest_idx = int(np.argmin(distances))
-        cy, cx = safe_pixels[nearest_idx]
-        centroid_x, centroid_y = float(cx), float(cy)
-
-    left_zeros = np.where(~safe_area_mask[cy, 0:cx])[0]
-    right_zeros = np.where(~safe_area_mask[cy, cx:])[0]
-    up_zeros = np.where(~safe_area_mask[0:cy, cx])[0]
-    down_zeros = np.where(~safe_area_mask[cy:, cx])[0]
-
-    dist_to_left = cx - (left_zeros.max() if left_zeros.size > 0 else 0)
-    dist_to_right = right_zeros.min() if right_zeros.size > 0 else mask_w - cx
-    dist_to_top = cy - (up_zeros.max() if up_zeros.size > 0 else 0)
-    dist_to_bottom = down_zeros.min() if down_zeros.size > 0 else mask_h - cy
-
-    safe_width_base = min(dist_to_left, dist_to_right)
-    safe_height_base = min(dist_to_top, dist_to_bottom)
-    safe_width_base = safe_width_base - 1 if safe_width_base > 1 else safe_width_base
-    safe_height_base = (
-        safe_height_base - 1 if safe_height_base > 1 else safe_height_base
-    )
-    safe_w = int(2 * max(0, safe_width_base))
-    safe_h = int(2 * max(0, safe_height_base))
-    if safe_w <= 0 or safe_h <= 0:
-        return None
-
-    box_x = int(round(centroid_x - safe_w / 2.0))
-    box_y = int(round(centroid_y - safe_h / 2.0))
-    if box_x < 0 or box_y < 0 or box_x + safe_w > mask_w or box_y + safe_h > mask_h:
-        return None
-
-    return (box_x, box_y, safe_w, safe_h), (centroid_x, centroid_y), safe_area_mask
+    return box, center, safe_mask
 
 
 def _bridge_narrow_notch_for_layout(
@@ -10458,30 +10337,14 @@ def _restore_original_region_excluding_bboxes(
 
 def _debug_mask_bbox(mask):
     """Return full-image bbox for a debug mask, or None when empty/invalid."""
-    normalized = (
-        _normalize_debug_mask(mask, (mask.shape[1], mask.shape[0]))
-        if isinstance(mask, np.ndarray) and mask.ndim >= 2
-        else None
-    )
-    if normalized is None:
-        try:
-            mask_array = np.asarray(mask)
-            if mask_array.ndim == 3:
-                mask_array = mask_array[..., 0]
-            if mask_array.ndim != 2:
-                return None
-            normalized = mask_array > 0
-        except Exception:
+    try:
+        array = np.asarray(mask)
+        if array.ndim not in (2, 3):
             return None
-    coords = np.where(normalized)
-    if coords[0].size == 0 or coords[1].size == 0:
+        box = _bbox_from_binary_mask(array)
+        return list(box) if box[2] else None
+    except (TypeError, ValueError, IndexError, cv2.error):
         return None
-    return [
-        int(coords[1].min()),
-        int(coords[0].min()),
-        int(coords[1].max()) + 1,
-        int(coords[0].max()) + 1,
-    ]
 
 
 def get_image_encoding_params(pil_image_format: Optional[str]) -> Tuple[str, str]:

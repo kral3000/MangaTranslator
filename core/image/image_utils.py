@@ -3,7 +3,7 @@ import io
 import os
 import tempfile
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Literal, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -262,6 +262,101 @@ def save_image_with_compression(
         raise ImageProcessingError(f"Failed to save image to {output_path}") from e
 
 
+def binary_mask_rect(mask: np.ndarray) -> Tuple[int, int, int, int]:
+    """OpenCV's (x, y, width, height) for positive pixels, without coordinate arrays."""
+    if mask.dtype == np.bool_:
+        mask = mask.view(np.uint8)
+    elif mask.dtype != np.uint8:
+        mask = (mask > 0).view(np.uint8)
+    return cv2.boundingRect(mask)
+
+
+def measure_mask_layout(
+    mask: np.ndarray, padding_x: float, padding_y: float, *,
+    mode: Literal["render", "dimensions", "recenter"] = "render",
+    verbose: bool = False,
+) -> Optional[Tuple[Tuple[int, int, int, int], Tuple[float, float], bool, Optional[np.ndarray]]]:
+    """Return page box, center, pole shift and optional full-page safe mask."""
+    x, y, w, h = binary_mask_rect(mask)
+    if not w:
+        return None
+    height, width = mask.shape
+    # Keep a real zero on each interior edge for ray casting and erosion.
+    # Pipeline probes at zero padding historically include the entire page.
+    if (mode != "render" and padding_x == 0) or mask.dtype not in (np.uint8, np.bool_):
+        left = top = 0
+        right, bottom = width, height
+    else:
+        left, top = max(0, x - 1), max(0, y - 1)
+        right, bottom = min(width, x + w + 1), min(height, y + h + 1)
+    crop = mask[top:bottom, left:right]
+    padded = np.zeros((crop.shape[0] + 2, crop.shape[1] + 2), np.uint8)
+    padded[1:-1, 1:-1] = crop
+    distance = cv2.distanceTransform(padded, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[1:-1, 1:-1]
+    if mode == "render" and padding_x == padding_y == 0:
+        safe = (crop > 0).astype(np.uint8) * 255
+    elif abs(padding_x - padding_y) <= 1e-6:
+        safe = (distance >= padding_x).astype(np.uint8) * 255
+    else:
+        safe = _anisotropic_safe_area_mask(crop, padding_x, padding_y)
+
+    moments = cv2.moments(safe)
+    area = moments["m00"]
+    if not area:
+        return None
+    center_x = (moments["m10"] + left * area) / area
+    center_y = (moments["m01"] + top * area) / area
+    cx, cy = round(center_x) - left, round(center_y) - top
+    _, peak, _, pole = cv2.minMaxLoc(distance)
+    # The recentering probe also moves single-lobe anchors. Normal layout only
+    # moves an anchor when the bubble has multiple substantial lobes.
+    threshold = 0.70 if mode == "recenter" else CONSTRICTED_CENTROID_POLE_RATIO
+    moved = distance[cy, cx] < peak * threshold and (
+        mode == "recenter" or has_multiple_deep_lobes(distance, peak)
+    )
+    if moved:
+        # OpenCV can round equal maxima differently at a different row stride.
+        # Keep the full-page tie break only when the anchor depends on it.
+        tolerance = 2 * np.spacing(np.float32(peak))
+        if crop.shape != mask.shape and np.count_nonzero(distance >= peak - tolerance) > 1:
+            full = np.zeros((height + 2, width + 2), np.uint8)
+            full[1:-1, 1:-1] = mask
+            full_distance = cv2.distanceTransform(full, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+            px, py = cv2.minMaxLoc(full_distance[1:-1, 1:-1])[3]
+            pole = (px - left, py - top)
+        log_message(
+            f"Centroid in constricted region (dist={distance[cy, cx]:.1f} vs max={peak:.1f}). "
+            "Moving anchor to pole of inaccessibility.", verbose=verbose,
+        )
+        cx, cy = pole
+        center_x, center_y = float(cx + left), float(cy + top)
+    if not safe[cy, cx]:
+        ys, xs = np.nonzero(safe)
+        distances = np.sqrt((ys + top - center_y) ** 2 + (xs + left - center_x) ** 2)
+        nearest = np.argmin(distances)
+        cx, cy = int(xs[nearest]), int(ys[nearest])
+        center_x, center_y = float(cx + left), float(cy + top)
+
+    def span(line, anchor):
+        before = np.flatnonzero(line[:anchor] == 0)
+        after = np.flatnonzero(line[anchor:] == 0)
+        radius = min(
+            anchor - (int(before[-1]) if before.size else 0),
+            int(after[0]) if after.size else len(line) - anchor,
+        )
+        return 2 * (radius - 1 if radius > 1 else radius)
+
+    safe_w, safe_h = span(safe[cy], cx), span(safe[:, cx], cy)
+    if not safe_w or not safe_h:
+        return None
+    box = (round(center_x - safe_w / 2), round(center_y - safe_h / 2), safe_w, safe_h)
+    full_mask = None
+    if mode == "recenter":
+        full_mask = np.zeros(mask.shape, dtype=bool)
+        full_mask[top:bottom, left:right] = safe
+    return box, (center_x, center_y), bool(moved), full_mask
+
+
 def calculate_centroid_expansion_box(
     cleaned_mask: np.ndarray,
     padding_pixels: float = 5.0,
@@ -298,141 +393,20 @@ def calculate_centroid_expansion_box(
         >>> log_message(f"Safe box: {box}, Centroid: {centroid}", verbose=True)
         Safe box: (20, 30, 60, 40), Centroid: (50.0, 50.0)
     """
-    if cleaned_mask is None or not np.any(cleaned_mask):
+    if cleaned_mask is None:
         raise ImageProcessingError("Invalid or empty mask provided")
 
     try:
-        # Treat image edges as hard boundaries. Without this, bubbles touching the border
-        # get inflated distance values, pushing the anchor to the edge and collapsing the safe area.
-        padded_mask = np.zeros(
-            (cleaned_mask.shape[0] + 2, cleaned_mask.shape[1] + 2), dtype=np.uint8
-        )
-        padded_mask[1:-1, 1:-1] = cleaned_mask
-        distance_map_padded = cv2.distanceTransform(
-            padded_mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-        )
-        distance_map = distance_map_padded[1:-1, 1:-1]
         padding_x, padding_y = _resolve_padding_pair(
-            padding_pixels,
-            padding_horizontal_pixels,
-            padding_vertical_pixels,
+            padding_pixels, padding_horizontal_pixels, padding_vertical_pixels,
         )
-        if padding_x <= 0.0 and padding_y <= 0.0:
-            safe_area_mask = np.where(cleaned_mask > 0, 255, 0).astype(np.uint8)
-        elif abs(padding_x - padding_y) <= 1e-6:
-            safe_area_mask = (distance_map >= padding_x).astype(np.uint8) * 255
-        else:
-            safe_area_mask = _anisotropic_safe_area_mask(
-                cleaned_mask,
-                padding_x,
-                padding_y,
-            )
-
-        if not np.any(safe_area_mask):
-            log_message(
-                "Safe area calculation failed: "
-                f"padding {padding_x:.0f}x{padding_y:.0f}px too large",
-                verbose=verbose,
-                always_print=True,
-            )
+        layout = measure_mask_layout(cleaned_mask, padding_x, padding_y, verbose=verbose)
+        if layout is None:
             raise ImageProcessingError("Failed to create safe area mask")
-
-        moments = cv2.moments(safe_area_mask)
-
-        if moments["m00"] == 0:
-            raise ImageProcessingError("Safe area mask has no area")
-
-        centroid_x = moments["m10"] / moments["m00"]
-        centroid_y = moments["m01"] / moments["m00"]
-
-        # Check if centroid is in a constricted region (dual/conjoined bubbles)
-        _, max_val, _, max_loc = cv2.minMaxLoc(distance_map)
-
-        cx_int, cy_int = int(round(centroid_x)), int(round(centroid_y))
-        mask_h, mask_w = safe_area_mask.shape
-
-        cx_int = max(0, min(cx_int, mask_w - 1))
-        cy_int = max(0, min(cy_int, mask_h - 1))
-
-        dist_at_centroid = distance_map[cy_int, cx_int]
-        moved_to_pole = False
-
-        if (
-            dist_at_centroid < max_val * CONSTRICTED_CENTROID_POLE_RATIO
-            and has_multiple_deep_lobes(distance_map, max_val)
-        ):
-            log_message(
-                f"Centroid in constricted region (dist={dist_at_centroid:.1f} vs max={max_val:.1f}). "
-                "Moving anchor to pole of inaccessibility.",
-                verbose=verbose,
-            )
-            centroid_x, centroid_y = float(max_loc[0]), float(max_loc[1])
-            moved_to_pole = True
-
-        centroid = (centroid_x, centroid_y)
-
-        # Ray-cast from centroid to find maximum safe dimensions
-        cx, cy = int(round(centroid_x)), int(round(centroid_y))
-        mask_h, mask_w = safe_area_mask.shape
-
-        # Verify centroid is within safe area, adjust if needed
-        if (
-            cy < 0
-            or cy >= mask_h
-            or cx < 0
-            or cx >= mask_w
-            or safe_area_mask[cy, cx] != 255
-        ):
-            safe_pixels = np.argwhere(safe_area_mask == 255)
-            if safe_pixels.size == 0:
-                raise ImageProcessingError("No safe pixels found in safe_area_mask")
-            distances = np.sqrt(
-                (safe_pixels[:, 0] - centroid_y) ** 2
-                + (safe_pixels[:, 1] - centroid_x) ** 2
-            )
-            nearest_idx = np.argmin(distances)
-            cy, cx = safe_pixels[nearest_idx]
-            centroid_x, centroid_y = float(cx), float(cy)
-            centroid = (centroid_x, centroid_y)
-
-        left_zeros = np.where(safe_area_mask[cy, 0:cx] == 0)[0]
-        dist_to_left_edge = cx - (left_zeros.max() if left_zeros.size > 0 else 0)
-
-        right_zeros = np.where(safe_area_mask[cy, cx:] == 0)[0]
-        dist_to_right_edge = right_zeros.min() if right_zeros.size > 0 else mask_w - cx
-
-        up_zeros = np.where(safe_area_mask[0:cy, cx] == 0)[0]
-        dist_to_top_edge = cy - (up_zeros.max() if up_zeros.size > 0 else 0)
-
-        down_zeros = np.where(safe_area_mask[cy:, cx] == 0)[0]
-        dist_to_bottom_edge = down_zeros.min() if down_zeros.size > 0 else mask_h - cy
-
-        # Only subtract 1 if distance > 1, otherwise use the distance directly
-        # This prevents collapsing 1-pixel safe areas to 0x0
-        min_width_dist = min(dist_to_left_edge, dist_to_right_edge)
-        min_height_dist = min(dist_to_top_edge, dist_to_bottom_edge)
-        safe_width_base = min_width_dist - 1 if min_width_dist > 1 else min_width_dist
-        safe_height_base = (
-            min_height_dist - 1 if min_height_dist > 1 else min_height_dist
-        )
-        max_safe_width = 2 * max(0, safe_width_base)
-        max_safe_height = 2 * max(0, safe_height_base)
-
-        if max_safe_width <= 0 or max_safe_height <= 0:
-            log_message(
-                f"Invalid safe area dimensions: {max_safe_width:.0f}x{max_safe_height:.0f}",
-                verbose=verbose,
-                always_print=True,
-            )
-            raise ImageProcessingError("Failed to create safe area mask")
-
-        box_x_float = centroid_x - max_safe_width / 2.0
-        box_y_float = centroid_y - max_safe_height / 2.0
-
-        box_x = int(round(box_x_float))
-        box_y = int(round(box_y_float))
-
-        guaranteed_box = (box_x, box_y, max_safe_width, max_safe_height)
+        guaranteed_box, centroid, moved_to_pole, _ = layout
+        box_x, box_y, max_safe_width, max_safe_height = guaranteed_box
+        centroid_x, centroid_y = centroid
+        mask_h, mask_w = cleaned_mask.shape
 
         if (
             box_x >= 0

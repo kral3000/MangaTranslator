@@ -157,18 +157,23 @@ def _path_contains_font(path: Path, *, allow_backup: bool = False) -> bool:
 def resolve_editor_font_path(value: Any) -> str:
     """Recover archived session fonts without changing the stored reference."""
     resolved = _resolve_repo_relative_path(value)
+    return _usable_font_path(resolved) or resolved
+
+
+def _usable_font_path(resolved: str) -> str:
+    """Validate the resolved path once, including an unambiguous archive match."""
     if not resolved:
-        return resolved
+        return ""
     path = Path(resolved)
     if _path_contains_font(path, allow_backup=True):
         return resolved
     parts = path.parts
     folded = [part.casefold() for part in parts]
     if "fonts" not in folded:
-        return resolved
+        return ""
     relative = Path(*parts[folded.index("fonts") + 1 :])
     if not relative.name or ".." in relative.parts or "_backup" in folded:
-        return resolved
+        return ""
     backup = (_repo_root() / "fonts" / "_BACKUP").resolve()
     wants_file = relative.suffix.lower() in {".ttf", ".otf", ".ttc"}
 
@@ -187,7 +192,7 @@ def resolve_editor_font_path(value: Any) -> str:
         for candidate in backup.rglob("*")
         if candidate.name.casefold() == relative.name.casefold() and matches(candidate)
     }
-    return str(found.pop()) if len(found) == 1 else resolved
+    return str(found.pop()) if len(found) == 1 else ""
 
 
 def _default_editor_font_path() -> str:
@@ -241,12 +246,10 @@ def _ensure_render_font_path(render: Dict[str, Any], *, persist: bool = True) ->
     _resolve_render_font_paths(render)
     for key in FONT_PATH_KEYS - {"font_dir"}:
         value = str(render.get(key) or "").strip()
-        if value and not _path_contains_font(
-            Path(resolve_editor_font_path(value)), allow_backup=True
-        ):
+        if value and not _usable_font_path(value):
             render[key] = None
-    font_dir = resolve_editor_font_path(render.get("font_dir"))
-    if font_dir and _path_contains_font(Path(font_dir), allow_backup=True):
+    font_dir = _usable_font_path(str(render.get("font_dir") or "").strip())
+    if font_dir:
         return font_dir
     fallback = _default_editor_font_path()
     if fallback and persist:
@@ -511,17 +514,15 @@ def _jsonable(value: Any) -> Any:
 
 def _mask_digest(mask_path: Any) -> str:
     path = Path(str(mask_path or ""))
-    if not path.exists() or not path.is_file():
+    if not path.is_file():
         return ""
     try:
-        import hashlib
-
         digest = hashlib.sha256()
-        with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
-    except Exception:
+    except (OSError, ValueError):
         return ""
 
 
@@ -918,9 +919,19 @@ def _region_text_transform_matrix(
 
 
 def _warp_rgba_text_layer(layer: Image.Image, matrix: np.ndarray) -> Image.Image:
-    rgba = np.asarray(layer.convert("RGBA"), dtype=np.float32)
-    alpha = rgba[..., 3:4] / 255.0
-    premultiplied = np.concatenate((rgba[..., :3] * alpha, rgba[..., 3:4]), axis=2)
+    # Keep the transform in page coordinates. Only convert pixels that can
+    # contribute ink, before and after the cubic interpolation.
+    if layer.mode != "RGBA":
+        layer = layer.convert("RGBA")
+    bounds = layer.getbbox()
+    result = Image.new("RGBA", layer.size)
+    if bounds is None:
+        return result
+    left, top, right, bottom = bounds
+    premultiplied = np.zeros((layer.height, layer.width, 4), dtype=np.float32)
+    tile = premultiplied[top:bottom, left:right]
+    tile[:] = np.asarray(layer.crop(bounds))
+    tile[..., :3] *= tile[..., 3:4] / 255.0
     warped = cv2.warpPerspective(
         premultiplied,
         matrix,
@@ -929,11 +940,16 @@ def _warp_rgba_text_layer(layer: Image.Image, matrix: np.ndarray) -> Image.Image
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=(0, 0, 0, 0),
     )
-    warped_alpha = warped[..., 3:4] / 255.0
-    rgb = np.zeros_like(warped[..., :3])
-    np.divide(warped[..., :3], warped_alpha, out=rgb, where=warped_alpha > 1e-6)
-    result = np.concatenate((rgb, warped[..., 3:4]), axis=2)
-    return Image.fromarray(np.clip(np.rint(result), 0, 255).astype(np.uint8), "RGBA")
+    x, y, w, h = cv2.boundingRect((warped[..., 3] > 0).view(np.uint8))
+    if w:
+        tile = warped[y:y + h, x:x + w]
+        alpha = tile[..., 3:4] / 255.0
+        rgb = tile[..., :3]
+        np.divide(rgb, alpha, out=rgb, where=alpha > 1e-6)
+        rgb[alpha[..., 0] <= 1e-6] = 0
+        pixels = np.clip(np.rint(tile), 0, 255).astype(np.uint8)
+        result.paste(Image.fromarray(pixels), (x, y))
+    return result
 
 
 def _baseline_bbox(region: Dict[str, Any]) -> Optional[List[float]]:
@@ -1009,26 +1025,13 @@ def _baseline_region(region: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return restored
 
 
-def _image_cache_identity(path: Path, image_size: Tuple[int, int]) -> str:
-    try:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        return f"{path.resolve()}|{digest}|{image_size[0]}x{image_size[1]}"
-    except Exception:
-        return f"{path}|{image_size[0]}x{image_size[1]}"
-
-
 def _region_patch_cache_key(image_size: Tuple[int, int], region: Dict[str, Any]) -> str:
     signature = _region_render_signature(region)
     if signature["use_mask"]:
         signature["use_mask"] = not _region_geometry_changed(region)
     if isinstance(signature["render"], dict):
         _resolve_render_font_paths(signature["render"], allow_backup=True)
-    return f"{image_size}|" + json.dumps(
-        _jsonable(signature),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    return json.dumps([image_size, _jsonable(signature)], ensure_ascii=False, sort_keys=True)
 
 
 def _cached_region_patch(
@@ -1050,10 +1053,14 @@ def _cached_region_patch(
     rendered = _render_region_layer(image_size, deepcopy(region), index, errors)
     if errors:
         return None, errors
-    box = rendered.getbbox() if rendered is not None else None
-    if box is None:
+    if rendered is None:
         return None, []
+    # Preserve layout metadata even if a transparent layer contains no visible ink.
+    box = rendered.getbbox() or (0, 0, 0, 0)
     patch = (box[:2], rendered.crop(box))
+    # A mask can be rewritten by the brush while a preview is rendering.
+    if region.get("use_mask") and cache_key != _region_patch_cache_key(image_size, region):
+        return patch, []
     with _REGION_PATCH_CACHE_LOCK:
         _REGION_PATCH_CACHE[cache_key] = patch
         _REGION_PATCH_CACHE.move_to_end(cache_key)
@@ -1104,7 +1111,7 @@ def _load_mask(mask_path: Optional[str]) -> Optional[np.ndarray]:
     mask = np.asarray(mask)
     if mask.ndim > 2:
         mask = mask[..., 0]
-    return np.where(mask > 0, 255, 0).astype(np.uint8)
+    return cv2.threshold(mask, 0, 255, cv2.THRESH_BINARY)[1]
 
 
 def _normalize_rgb(value: Any) -> Optional[Tuple[int, int, int]]:
@@ -2214,6 +2221,7 @@ def _render_region_layer(
     ) -> Image.Image:
         result = render_text_skia(
             pil_image=text_layer,
+            transparent_layer=True,
             text=text,
             bbox=target_bbox,
             font_dir=font_dir,
@@ -2259,15 +2267,8 @@ def _render_region_onto(
     index: int,
     errors: List[str],
 ) -> Image.Image:
-    layer = _render_region_layer(image.size, region, index, errors)
-    if layer is None:
-        return image
-    result = image.convert("RGBA")
-    box = layer.getbbox()
-    if box is not None:
-        result.alpha_composite(layer.crop(box), dest=box[:2])
-    result.info.update(layer.info)
-    return result
+    # Callers own this accumulator. Region patches never include background pixels.
+    return _apply_region_patch(image, region, index, errors, copy_image=False, include_info=True)
 
 
 def _apply_region_patch(
@@ -2277,6 +2278,7 @@ def _apply_region_patch(
     errors: List[str],
     *,
     copy_image: bool = True,
+    include_info: bool = False,
 ) -> Image.Image:
     if region.get("ai_image"):
         return image
@@ -2290,7 +2292,10 @@ def _apply_region_patch(
         return image
     origin, layer = patch
     result = image.convert("RGBA") if copy_image or image.mode != "RGBA" else image
-    result.alpha_composite(layer, dest=origin)
+    if layer.width and layer.height:
+        result.alpha_composite(layer, dest=origin)
+    if include_info:
+        result.info.update(layer.info)
     return result
 
 
@@ -2338,17 +2343,6 @@ def _render_session_text_image(
         background_path = Path(session.get("rendered_snapshot_path") or "")
     if not background_path.is_file():
         background_path = Path(session.get("translated_image_path") or "")
-    dirty_region_ids = {
-        str(region_id)
-        for region_id in session.get("editor_dirty_region_ids", []) or []
-        if str(region_id)
-    }
-    changed_region_indexes = [
-        index
-        for index, region in enumerate(session.get("regions", []), start=1)
-        if (not include_text and not region.get("ai_image"))
-        or str(region.get("id") or "") in dirty_region_ids or not _region_is_baseline(region)
-    ]
     if background_path.is_file():
         image = _read_editor_image(background_path)
         image = _apply_paint_overlay(image, session)
@@ -2378,6 +2372,17 @@ def _render_session_text_image(
                 ]:
                     _cache_editor_image(frame_key, image)
             return _apply_original_restore(image, session), errors
+        dirty_region_ids = {
+            str(region_id)
+            for region_id in session.get("editor_dirty_region_ids", []) or []
+            if str(region_id)
+        }
+        changed_region_indexes = [
+            index
+            for index, region in enumerate(session.get("regions", []), start=1)
+            if (not include_text and not region.get("ai_image"))
+            or str(region.get("id") or "") in dirty_region_ids or not _region_is_baseline(region)
+        ]
         if not changed_region_indexes and not deleted_boxes:
             return _apply_original_restore(image, session), []
         clean_base = _read_editor_image(base_path)
