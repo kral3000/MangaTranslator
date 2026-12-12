@@ -11,6 +11,7 @@ import tempfile
 import threading
 import traceback
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -22,7 +23,6 @@ from PIL import Image
 from PyQt6.QtCore import (
     QByteArray,
     QEvent,
-    QEventLoop,
     QObject,
     QPointF,
     QRect,
@@ -113,9 +113,10 @@ from advanced_editor.font_picker import FontPicker
 from advanced_editor.page_list import EditorPageList
 from advanced_editor.standalone import (
     EDITOR_ICON,
+    EditorLoadingDialog,
     editor_application,
     register_editor_ui_font,
-    startup_dialog,
+    run_loading_task,
 )
 from core.ai_image_region import apply_ai_image_regions
 from core.config import DEFAULT_FLUX_KLEIN_PROMPT, DEFAULT_FLUX_KONTEXT_PROMPT
@@ -404,8 +405,8 @@ class TranslationRerollButton(QToolButton):
         opened = bool(self.menu() and self.menu().isVisible())
         enabled = self.isEnabled()
         hovered = self.underMouse() and enabled
-        border = "#a3cbf6" if enabled and (opened or self.hasFocus()) else "#587994" if hovered else "#415363"
-        background = "#3b5670" if self.isDown() and enabled else "#324657" if hovered else "#273745" if enabled else "#25323e"
+        border = "#babdff" if enabled and (opened or self.hasFocus()) else "#686ea8" if hovered else "#4b526f"
+        background = "#474b79" if self.isDown() and enabled else "#414967" if hovered else "#343951" if enabled else "#2a3043"
         ink = "#e4ebf1" if enabled else "#9aabbb"
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -415,11 +416,11 @@ class TranslationRerollButton(QToolButton):
         painter.fillPath(path, QColor(background))
         painter.save()
         painter.setClipPath(path)
-        painter.fillRect(menu_rect, QColor("#3b5670" if opened else background))
+        painter.fillRect(menu_rect, QColor("#474b79" if opened else background))
         painter.restore()
         painter.setPen(QPen(QColor(border), 1))
         painter.drawPath(path)
-        painter.setPen(QPen(QColor("#415363"), 1))
+        painter.setPen(QPen(QColor("#4b526f"), 1))
         painter.drawLine(QPointF(menu_rect.left(), 1), QPointF(menu_rect.left(), self.height() - 2))
         painter.setPen(QColor(ink))
         painter.drawText(QRectF(1, 0, menu_rect.left() - 2, self.height()), Qt.AlignmentFlag.AlignCenter, self.text())
@@ -461,7 +462,7 @@ class ModernComboBox(QComboBox):
             editor.installEventFilter(self)
             editor.setStyleSheet(
                 "QLineEdit { background: transparent; border: 0; "
-                "padding: 0 4px; color: #172033; }"
+                "padding: 0 4px; color: #1c2335; }"
             )
             self._search_action = editor.addAction(
                 _editor_icon("search", "#475569"),
@@ -544,21 +545,21 @@ class ModernComboBox(QComboBox):
             field_color = QColor("#f1f5f9")
             button_color = QColor("#e2e8f0")
             text_color = QColor("#94a3b8")
-            border_color = QColor("#d9ddda")
+            border_color = QColor("#d9deea")
         else:
             field_color = QColor("#ffffff")
             button_color = QColor(
-                "#dbeafe" if self._popup_open or self.underMouse() else "#edf2f7"
+                "#e5e7ff" if self._popup_open or self.underMouse() else "#f3f5f9"
             )
-            text_color = QColor("#172033")
+            text_color = QColor("#1c2335")
             border_color = QColor(
-                "#2563eb"
+                "#554fd1"
                 if self.hasFocus()
                 or (self.isEditable() and self.lineEdit().hasFocus())
                 or self._popup_open
                 else "#94a3b8"
                 if self.underMouse()
-                else "#cdd2d1"
+                else "#cbd2df"
             )
 
         painter.fillPath(path, field_color)
@@ -573,7 +574,7 @@ class ModernComboBox(QComboBox):
         painter.setPen(QPen(border_color, 1))
         painter.drawPath(path)
         if not inspector_field:
-            painter.setPen(QPen(QColor("#d9ddda"), 1))
+            painter.setPen(QPen(QColor("#d9deea"), 1))
             painter.drawLine(
                 QPointF(button_left, outer.top() + 1),
                 QPointF(button_left, outer.bottom() - 1),
@@ -658,6 +659,52 @@ def _preview_needs_layers(session):
     return any(region.get("ai_image") for region in session.get("regions", [])) or Path(
         session.get("restore_mask_path") or ""
     ).is_file() or Path(session.get("text_cover_mask_path") or "").is_file()
+
+
+def _read_session_base(session, warnings) -> Image.Image:
+    candidates = (
+        ("inpainted_image_path", "인페인팅 결과"),
+        ("base_image_path", "편집용 배경 이미지"),
+        ("rendered_snapshot_path", "보존된 번역 결과"),
+        ("translated_image_path", "번역 결과"),
+        ("original_snapshot_path", "보존된 원본"),
+        ("source_image_path", "원본 이미지"),
+    )
+    for key, label in candidates:
+        value = session.get(key)
+        if value and Path(value).exists():
+            if key not in {"base_image_path", "inpainted_image_path"}:
+                warnings.append(f"편집용 배경 이미지가 없어 {label}을 사용합니다.")
+            with Image.open(value) as image:
+                return image.convert("RGBA")
+    raise FileNotFoundError(
+        "편집에 필요한 이미지 파일을 찾을 수 없습니다. 편집 세션을 다시 만들어 주세요."
+    )
+
+
+@dataclass
+class _PreparedEditorPage:
+    path: Path
+    session: dict
+    batch: Optional[dict]
+    related_paths: list[Path]
+    base: Image.Image
+    warnings: list[str]
+    layered_preview: Optional[tuple[Image.Image, list[str]]]
+
+
+def _prepare_editor_page(path: Path, *, find_related: bool = True) -> _PreparedEditorPage:
+    session = load_session(path)
+    batch = editor_batch_for_session(path.resolve()) if find_related else None
+    related_paths = []
+    if find_related:
+        related_paths = (
+            batch["paths"] if batch else related_edit_session_paths(path, session, include_batch=False)
+        )
+    warnings = []
+    base = _read_session_base(session, warnings)
+    preview = render_session_image(session) if _preview_needs_layers(session) else None
+    return _PreparedEditorPage(path, session, batch, related_paths, base, warnings, preview)
 
 
 def _pil_to_qimage(image: Image.Image) -> QImage:
@@ -1784,15 +1831,20 @@ class EditorCanvas(QWidget):
 # FORM: Tubik/Ribbet식 데스크톱 편집기 표준 구조, canon:tubik-left-editor.
 # FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
 class AdvancedEditorWindow(QMainWindow):
-    def __init__(self, session_path: str):
+    def __init__(
+        self,
+        session_path: str,
+        *,
+        prepared: Optional[_PreparedEditorPage] = None,
+        font_descriptors: Optional[list[dict[str, str]]] = None,
+    ):
         super().__init__()
-        self.session_path = Path(session_path)
-        self.session = load_session(self.session_path)
-        self.editor_batch = editor_batch_for_session(self.session_path.resolve())
-        self.related_session_paths = (
-            self.editor_batch["paths"] if self.editor_batch else
-            related_edit_session_paths(self.session_path, self.session, include_batch=False)
-        )
+        if prepared is None:
+            prepared = _prepare_editor_page(Path(session_path))
+        self.session_path = prepared.path
+        self.session = prepared.session
+        self.editor_batch = prepared.batch
+        self.related_session_paths = prepared.related_paths
         self.editor_settings = _load_editor_settings()
         self.help_widgets: list[QWidget] = []
         self._dirty_region_ids: set[str] = {
@@ -1801,8 +1853,8 @@ class AdvancedEditorWindow(QMainWindow):
             if str(region_id)
         }
         self.session["editor_dirty_region_ids"] = sorted(self._dirty_region_ids)
-        self.startup_warnings: list[str] = []
-        self.base_image = self._load_base_image()
+        self.startup_warnings = prepared.warnings
+        self.base_image = prepared.base
         self.display_image = self.base_image.copy()
         self.display_qimage: Optional[QImage] = _pil_to_qimage(self.display_image)
         self.image_size = self.base_image.size
@@ -1852,6 +1904,7 @@ class AdvancedEditorWindow(QMainWindow):
         self._font_style_cache: dict[str, str] = {}
         self._font_catalog: dict[str, dict[str, Any]] = {}
         self._font_path_index: dict[str, tuple[str, str]] = {}
+        self._startup_font_descriptors = font_descriptors
         self._font_change_requested = False
         self._task_signals: list[TaskSignals] = []
         self._ai_sfx_draft = None
@@ -1900,7 +1953,10 @@ class AdvancedEditorWindow(QMainWindow):
         splitter = layout.get(self._splitter_layout_key())
         if isinstance(splitter, str):
             self.splitter.restoreState(QByteArray.fromHex(splitter.encode()))
-        self.reload_display_image()
+        if prepared.layered_preview is None:
+            self.reload_display_image()
+        else:
+            self._show_background_image(prepared.layered_preview[0])
         self.refresh_region_list()
         self.load_selected_region_to_form()
         recovery_warning = str(self.session.get("asset_recovery_warning") or "").strip()
@@ -1946,25 +2002,7 @@ class AdvancedEditorWindow(QMainWindow):
         self._start_maximized = available.width() < 1280 or available.height() < 760
 
     def _load_base_image(self) -> Image.Image:
-        candidates = (
-            ("inpainted_image_path", "인페인팅 결과"),
-            ("base_image_path", "편집용 배경 이미지"),
-            ("rendered_snapshot_path", "보존된 번역 결과"),
-            ("translated_image_path", "번역 결과"),
-            ("original_snapshot_path", "보존된 원본"),
-            ("source_image_path", "원본 이미지"),
-        )
-        for key, label in candidates:
-            value = self.session.get(key)
-            if value and Path(value).exists():
-                if key not in {"base_image_path", "inpainted_image_path"}:
-                    self.startup_warnings.append(
-                        f"편집용 배경 이미지가 없어 {label}을 사용합니다."
-                    )
-                return Image.open(value).convert("RGBA")
-        raise FileNotFoundError(
-            "편집에 필요한 이미지 파일을 찾을 수 없습니다. 편집 세션을 다시 만들어 주세요."
-        )
+        return _read_session_base(self.session, self.startup_warnings)
 
     def _load_ocr_image(self) -> Image.Image:
         for key in (
@@ -1992,7 +2030,7 @@ class AdvancedEditorWindow(QMainWindow):
         tool_toolbar.setAllowedAreas(Qt.ToolBarArea.LeftToolBarArea)
         tool_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tool_toolbar.setIconSize(QSize(20, 20))
-        tool_toolbar.setFixedWidth(204)
+        tool_toolbar.setFixedWidth(200)
         self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, tool_toolbar)
         self.tool_toolbar = tool_toolbar
 
@@ -2057,7 +2095,7 @@ class AdvancedEditorWindow(QMainWindow):
                 tool_toolbar.addAction(action)
                 tool_button = tool_toolbar.widgetForAction(action)
                 if isinstance(tool_button, QToolButton):
-                    tool_button.setFixedSize(190, 38)
+                    tool_button.setFixedSize(182, 38)
         self.tool_actions["select"].setChecked(True)
 
         action_toolbar = QToolBar("작업", self)
@@ -2432,27 +2470,27 @@ class AdvancedEditorWindow(QMainWindow):
         self.setStyleSheet(
             """
             QMainWindow {
-                background: #edf2f7;
+                background: #f3f5f9;
             }
             QWidget {
-                color: #172033;
+                color: #1c2335;
                 font-family: "KoPubWorldDotum_Pro", "Noto Sans KR", "Malgun Gothic", "Segoe UI";
                 font-size: 13px;
                 font-weight: 500;
             }
             QWidget#CentralSurface {
-                background: #edf2f7;
+                background: #f3f5f9;
             }
             QToolBar#TopBar {
                 border: 0;
-                background: #17222c;
-                border-bottom: 1px solid #344351;
+                background: #1b1e30;
+                border-bottom: 1px solid #383d55;
                 spacing: 4px;
                 padding: 6px 11px;
             }
             QToolBar#TopBar::separator {
                 width: 1px;
-                background: #394956;
+                background: #454c68;
                 margin: 8px 6px;
             }
             QToolBar#TopBar QToolButton {
@@ -2464,7 +2502,7 @@ class AdvancedEditorWindow(QMainWindow):
                 padding: 5px 8px;
             }
             QToolBar#TopBar QToolButton:hover {
-                background: #2a3947;
+                background: #31374e;
                 border-color: transparent;
             }
             QToolBar#TopBar QToolButton:disabled {
@@ -2475,15 +2513,15 @@ class AdvancedEditorWindow(QMainWindow):
             QToolBar#TopBar QToolButton[toolbarRole="primary"] {
                 color: #ffffff;
                 font-weight: 700;
-                background: #285dcc;
-                border-color: #4774cf;
+                background: #5b55d9;
+                border-color: #7771ee;
                 border-radius: 4px;
                 padding-left: 12px;
                 padding-right: 12px;
             }
             QToolBar#TopBar QToolButton[toolbarRole="primary"]:hover {
-                background: #326dda;
-                border-color: #84aef9;
+                background: #6963e9;
+                border-color: #b2adff;
             }
             QToolBar#TopBar QToolButton[toolbarRole="secondary"] {
                 background: transparent;
@@ -2491,7 +2529,7 @@ class AdvancedEditorWindow(QMainWindow):
                 padding: 5px 8px;
             }
             QToolBar#TopBar QToolButton[toolbarRole="secondary"]:hover {
-                background: #2a3947;
+                background: #31374e;
                 border-color: transparent;
             }
             QToolBar#TopBar QLabel#TopBarLabel {
@@ -2532,7 +2570,7 @@ class AdvancedEditorWindow(QMainWindow):
                 background: #f59e0b;
             }
             QToolBar#TopBar QFrame#RenderStatusDot[renderState="running"] {
-                background: #60a5fa;
+                background: #928ff6;
             }
             QToolBar#TopBar QFrame#RenderStatusDot[renderState="error"] {
                 background: #f87171;
@@ -2561,7 +2599,7 @@ class AdvancedEditorWindow(QMainWindow):
                 background: #273449;
             }
             QToolBar#TopBar QToolButton#TopBarBrushShapeButton:checked {
-                background: #3b5670;
+                background: #474b79;
             }
             QToolBar#TopBar QSpinBox#TopBarMetricSpin {
                 min-height: 0;
@@ -2572,7 +2610,7 @@ class AdvancedEditorWindow(QMainWindow):
                 border-radius: 3px 0 0 3px;
             }
             QToolBar#TopBar QWidget#TopBarMetricStepper {
-                border-left: 1px solid #d9ddda;
+                border-left: 1px solid #d9deea;
                 border-top-right-radius: 5px;
                 border-bottom-right-radius: 5px;
                 background: #273642;
@@ -2601,34 +2639,34 @@ class AdvancedEditorWindow(QMainWindow):
                 border-radius: 2px;
             }
             QToolBar#TopBar QSlider::sub-page:horizontal {
-                background: #60a5fa;
+                background: #928ff6;
                 border-radius: 2px;
             }
             QToolBar#TopBar QSlider::handle:horizontal {
                 width: 14px;
                 margin: -5px 0;
                 background: #ffffff;
-                border: 2px solid #2563eb;
+                border: 2px solid #554fd1;
                 border-radius: 7px;
             }
             QToolBar#ToolRail {
                 border: 0;
-                background: #1b2732;
-                border-right: 1px solid #344351;
+                background: #202436;
+                border-right: 1px solid #383d55;
                 spacing: 2px;
                 padding: 8px 9px;
             }
             QToolBar#ToolRail QLabel#ToolRailSection {
                 background: transparent;
                 font-size: 12px;
-                color: #aabac8;
-                padding: 7px 6px 3px;
+                color: #b3b9d1;
+                padding: 8px 8px 3px;
                 font-weight: 500;
             }
             QToolBar#ToolRail QFrame#ToolRailDivider {
                 border: 0;
-                background: #344351;
-                margin: 5px 5px 3px;
+                background: #383d55;
+                margin: 0 8px;
             }
             QToolBar#ToolRail QToolButton {
                 color: #d5dee5;
@@ -2636,7 +2674,7 @@ class AdvancedEditorWindow(QMainWindow):
                 border: 1px solid transparent;
                 min-height: 34px;
                 max-height: 34px;
-                padding: 0 8px;
+                padding: 0 5px;
                 font-size: 14px;
                 font-weight: 500;
                 text-align: left;
@@ -2645,25 +2683,25 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QToolBar#ToolRail QToolButton:hover {
                 color: #f4f8fa;
-                background: #2a3947;
+                background: #31374e;
                 border-color: transparent;
             }
             QToolBar#ToolRail QToolButton:checked {
-                background: #334b60;
-                border-color: #567388;
+                background: #504ac0;
+                border-color: #7672e2;
                 color: #f6fbff;
             }
             QToolBar#ToolRail QToolButton:focus,
             QToolBar#TopBar QToolButton:focus {
-                border-color: #a3cbf6;
+                border-color: #babdff;
             }
             QWidget#InspectorShell,
             QScrollArea#InspectorScroll,
             QWidget#InspectorPanel {
-                background: #f4f7fb;
+                background: #f3f5f9;
             }
             QWidget#InspectorShell {
-                border-right: 1px solid #dae2ea;
+                border-right: 1px solid #d9deea;
             }
             QScrollArea#InspectorScroll {
                 border: 0;
@@ -2673,12 +2711,12 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QTabWidget#InspectorSections::pane {
                 border: 0;
-                border-top: 1px solid #d9e1e9;
+                border-top: 1px solid #d9deea;
                 border-radius: 0;
                 padding: 0;
             }
             QLabel#CompactSectionLabel, QLabel#ColorSectionLabel {
-                color: #172033;
+                color: #1c2335;
                 font-size: 13px;
                 font-weight: 700;
             }
@@ -2688,13 +2726,13 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QLabel#FontPreviewLabel {
                 background: #f3f5f8;
-                color: #172033;
+                color: #1c2335;
                 border: 0;
                 border-radius: 4px;
                 padding: 1px 6px;
             }
             QWidget#MetricField, QWidget#TextStyleControl {
-                background: #f1f4f8;
+                background: #eef0f7;
                 border-radius: 4px;
             }
             QLabel#MetricGroupLabel {
@@ -2711,10 +2749,10 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QToolButton#MetricGroupAction:hover, QToolButton#SwapTextColors:hover {
                 background: #e8eef5;
-                border-color: #d9ddda;
+                border-color: #d9deea;
             }
             QToolButton#SwapTextColors:focus {
-                border-color: #2563eb;
+                border-color: #554fd1;
             }
             QLabel#MetricFieldLabel {
                 color: #425269;
@@ -2731,7 +2769,7 @@ class AdvancedEditorWindow(QMainWindow):
                 border-color: transparent;
             }
             QWidget#TextLayoutPage QTextEdit#InspectorSourceText:focus {
-                border-color: #2563eb;
+                border-color: #554fd1;
             }
             QWidget#TextLayoutPage QPushButton {
                 min-height: 18px;
@@ -2756,11 +2794,11 @@ class AdvancedEditorWindow(QMainWindow):
             QWidget#TextLayoutPage QPushButton#TextColorSwatch:focus,
             QWidget#TextLayoutPage QPushButton[inspectorAction="true"]:focus,
             QWidget#TextLayoutPage QPushButton[formatRole="toggle"]:focus {
-                border-color: #2563eb;
+                border-color: #554fd1;
             }
             QWidget#TextLayoutPage QPushButton[formatRole="toggle"]:checked {
-                background: #dfebf9;
-                color: #1d4ed8;
+                background: #e5e7ff;
+                color: #4841c0;
                 font-weight: 700;
             }
             QWidget#TextLayoutPage QPushButton[regionAction="true"] {
@@ -2775,7 +2813,7 @@ class AdvancedEditorWindow(QMainWindow):
                 background: #dce8f6;
             }
             QWidget#TextLayoutPage QPushButton[regionAction="true"]:focus {
-                border-color: #608dcc;
+                border-color: #655ed8;
             }
             QWidget#TextLayoutPage QPushButton#DeleteRegionButton {
                 color: #88464e;
@@ -2790,7 +2828,7 @@ class AdvancedEditorWindow(QMainWindow):
                 background: #f3e2e5;
             }
             QWidget#TextLayoutPage QPushButton#DeleteRegionButton:focus {
-                border-color: #608dcc;
+                border-color: #655ed8;
             }
             QWidget#TextLayoutPage QComboBox,
             QWidget#TextLayoutPage QSpinBox,
@@ -2806,12 +2844,12 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QFrame#MetricValueField {
                 background: #ffffff;
-                border: 1px solid #d4dde8;
+                border: 1px solid #d5daea;
                 border-radius: 4px;
             }
             QFrame#MetricValueField:enabled:hover {
-                background: #e8f1fe;
-                border-color: #7094c3;
+                background: #efefff;
+                border-color: #8d88db;
             }
             QFrame#MetricValueField:disabled {
                 background: #f4f7fa;
@@ -2827,7 +2865,7 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QFrame#MetricValueField QSpinBox:focus,
             QFrame#MetricValueField QDoubleSpinBox:focus {
-                background: #e8f1fe;
+                background: #efefff;
             }
             QToolButton#MetricStepButton {
                 background: transparent;
@@ -2836,13 +2874,13 @@ class AdvancedEditorWindow(QMainWindow):
                 padding: 0;
             }
             QToolButton#MetricStepButton:hover, QToolButton#MetricStepButton:focus {
-                background: #dbeafe;
+                background: #e5e7ff;
             }
             QPushButton#OptionToggle {
                 min-height: 24px;
                 padding: 2px 8px;
                 color: #475569;
-                background: #f1f4f8;
+                background: #eef0f7;
                 border: 1px solid transparent;
                 border-radius: 4px;
                 font-size: 12px;
@@ -2853,15 +2891,15 @@ class AdvancedEditorWindow(QMainWindow):
                 background: #e6edf6;
             }
             QPushButton#OptionToggle:checked {
-                color: #1d4ed8;
-                background: #dfebf9;
+                color: #4841c0;
+                background: #e5e7ff;
                 font-weight: 700;
             }
             QPushButton#OptionToggle:focus {
-                border-color: #2563eb;
+                border-color: #554fd1;
             }
             QWidget#AlignmentControl {
-                background: #f1f4f8;
+                background: #eef0f7;
                 border-radius: 4px;
             }
             QToolButton#AlignmentButton {
@@ -2873,27 +2911,27 @@ class AdvancedEditorWindow(QMainWindow):
                 padding: 1px 3px;
             }
             QToolButton#AlignmentButton:hover {
-                background: #eff6ff;
-                border-color: #93c5fd;
+                background: #eff0ff;
+                border-color: #a9afff;
             }
             QToolButton#AlignmentButton:checked {
-                background: #dfebf9;
+                background: #e5e7ff;
             }
             QToolButton#AlignmentButton:focus {
-                border-color: #2563eb;
+                border-color: #554fd1;
             }
             QWidget#CanvasPanel {
-                background: #1c222b;
+                background: #1a1d29;
             }
             QSplitter::handle {
-                background: #d9ddda;
+                background: #d9deea;
             }
             QSplitter::handle:hover {
-                background: #60a5fa;
+                background: #928ff6;
             }
             QWidget#ZoomBar {
-                background: #202d39;
-                border-bottom: 1px solid #344351;
+                background: #272b40;
+                border-bottom: 1px solid #383d55;
             }
             QWidget#ZoomBar QLabel {
                 background: transparent;
@@ -2910,13 +2948,13 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QWidget#ZoomControls QPushButton { padding-left: 5px; padding-right: 5px; }
             QWidget#ZoomBar QPushButton:hover {
-                background: #324657;
+                background: #414967;
                 border-color: transparent;
             }
             QWidget#ZoomBar QPushButton:checked {
                 color: #ffffff;
-                background: #3b5670;
-                border-color: #587994;
+                background: #474b79;
+                border-color: #686ea8;
             }
             QScrollBar#CanvasScrollBar:vertical {
                 width: 12px;
@@ -2947,7 +2985,7 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QScrollArea {
                 border: 0;
-                background: #f4f7fb;
+                background: #f3f5f9;
             }
             QLabel {
                 color: #334155;
@@ -2955,15 +2993,15 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QLabel#SectionTitle,
             QLabel#PanelTitle {
-                color: #172033;
+                color: #1c2335;
                 font-size: 14px;
                 font-weight: 700;
                 padding-top: 3px;
                 padding-bottom: 6px;
-                border-bottom: 1px solid #d9ddda;
+                border-bottom: 1px solid #d9deea;
             }
             QDialog#BulkFormatDialog {
-                background: #f4f7fb;
+                background: #f3f5f9;
             }
             QDialog#BulkFormatDialog QLabel#BulkFormatHint {
                 color: #475569;
@@ -2978,70 +3016,70 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QTextEdit, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
                 background: #ffffff;
-                color: #172033;
-                border: 1px solid #cdd2d1;
+                color: #1c2335;
+                border: 1px solid #cbd2df;
                 border-radius: 6px;
                 min-height: 20px;
                 padding: 6px 8px;
                 selection-background-color: #bfdbfe;
             }
             QTextEdit:focus, QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
-                border: 1px solid #2563eb;
+                border: 1px solid #554fd1;
             }
             QPushButton {
                 background: #ffffff;
-                color: #172033;
-                border: 1px solid #cdd2d1;
+                color: #1c2335;
+                border: 1px solid #cbd2df;
                 border-radius: 6px;
                 min-height: 20px;
                 padding: 7px 10px;
                 font-weight: 600;
             }
             QPushButton:hover {
-                background: #eff6ff;
-                border-color: #60a5fa;
+                background: #eff0ff;
+                border-color: #928ff6;
             }
             QPushButton:pressed {
-                background: #dbeafe;
+                background: #e5e7ff;
             }
             QPushButton:focus {
-                border: 1px solid #2563eb;
+                border: 1px solid #554fd1;
             }
             QPushButton:disabled {
                 background: #edf1f6;
-                border-color: #d9ddda;
+                border-color: #d9deea;
                 color: #94a3b8;
             }
             QWidget#AiSfxActions QPushButton {
                 min-height: 0;
                 padding: 0 4px;
-                background: #273745;
-                border: 1px solid #415363;
+                background: #343951;
+                border: 1px solid #4b526f;
                 font-weight: 500;
             }
             QWidget#AiSfxActions QPushButton:hover {
-                background: #324657;
-                border-color: #587994;
+                background: #414967;
+                border-color: #686ea8;
             }
-            QWidget#AiSfxActions QPushButton:pressed { background: #3b5670; }
+            QWidget#AiSfxActions QPushButton:pressed { background: #474b79; }
             QWidget#AiSfxActions QPushButton:disabled {
-                background: #25323e;
-                border-color: #415363;
+                background: #2a3043;
+                border-color: #4b526f;
                 color: #9aabbb;
             }
-            QWidget#AiSfxActions QPushButton:focus { border-color: #a3cbf6; }
+            QWidget#AiSfxActions QPushButton:focus { border-color: #babdff; }
             QDialog#BulkFormatDialog QPushButton[dialogRole="primary"] {
                 color: #ffffff;
-                background: #2563eb;
-                border-color: #2563eb;
+                background: #554fd1;
+                border-color: #554fd1;
             }
             QDialog#BulkFormatDialog QPushButton[dialogRole="primary"]:hover {
-                background: #1d4ed8;
-                border-color: #60a5fa;
+                background: #4841c0;
+                border-color: #928ff6;
             }
             QWidget#InpaintPromptPresets {
                 background: #edf1f6;
-                border: 1px solid #cdd2d1;
+                border: 1px solid #cbd2df;
                 border-radius: 7px;
             }
             QWidget#InpaintPromptPresets QPushButton#InpaintPromptPreset {
@@ -3053,18 +3091,18 @@ class AdvancedEditorWindow(QMainWindow):
                 color: #475569;
             }
             QWidget#InpaintPromptPresets QPushButton#InpaintPromptPreset:hover {
-                background: #eff6ff;
-                border-color: #93c5fd;
+                background: #eff0ff;
+                border-color: #a9afff;
                 color: #1e3a8a;
             }
             QWidget#InpaintPromptPresets QPushButton#InpaintPromptPreset:checked {
-                background: #dbeafe;
-                border-color: #60a5fa;
-                color: #1d4ed8;
+                background: #e5e7ff;
+                border-color: #928ff6;
+                color: #4841c0;
                 font-weight: 700;
             }
             QTabWidget::pane {
-                border: 1px solid #d9ddda;
+                border: 1px solid #d9deea;
                 border-radius: 8px;
                 background: #ffffff;
                 margin-top: -1px;
@@ -3081,14 +3119,14 @@ class AdvancedEditorWindow(QMainWindow):
                 border-top-right-radius: 6px;
             }
             QTabBar::tab:hover {
-                color: #1d4ed8;
-                background: #eff6ff;
+                color: #4841c0;
+                background: #eff0ff;
             }
             QTabBar::tab:selected {
-                background: #ffffff;
-                color: #1d4ed8;
-                border-color: #d9ddda;
-                border-bottom-color: #2563eb;
+                background: transparent;
+                color: #4841c0;
+                border-color: transparent;
+                border-bottom-color: #554fd1;
                 font-weight: 700;
             }
             QCheckBox {
@@ -3105,12 +3143,12 @@ class AdvancedEditorWindow(QMainWindow):
                 width: 16px;
                 margin: -5px 0;
                 border-radius: 8px;
-                background: #2563eb;
+                background: #554fd1;
             }
             QLabel#StatusLabel {
                 font-weight: 500;
                 color: #44566b;
-                background: #eef2f7;
+                background: #eff1f8;
                 border: 0;
                 border-top: 1px solid #dce4ed;
                 border-radius: 0;
@@ -3119,7 +3157,7 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QFrame#InpaintProgressPanel {
                 background: #f8fafc;
-                border: 1px solid #d9ddda;
+                border: 1px solid #d9deea;
                 border-radius: 7px;
             }
             QFrame#InpaintProgressPanel QLabel {
@@ -3127,7 +3165,7 @@ class AdvancedEditorWindow(QMainWindow):
                 border: 0;
             }
             QLabel#InpaintProgressState {
-                color: #1d4ed8;
+                color: #4841c0;
                 font-size: 12px;
                 font-weight: 700;
             }
@@ -3144,21 +3182,29 @@ class AdvancedEditorWindow(QMainWindow):
                 max-height: 6px;
             }
             QProgressBar#InpaintProgressBar::chunk {
-                background: #2563eb;
+                background: #554fd1;
                 border-radius: 3px;
             }
             QLabel#HelpLabel {
-                background: #ffffff;
-                color: #475569;
-                border: 1px solid #d9ddda;
-                border-radius: 6px;
-                padding: 9px 10px;
-                font-size: 12px;
-                font-weight: 400;
+                background: transparent;
+                color: #59647a;
+                border: 0;
+                padding: 2px 0 5px;
+                font-size: 13px;
+                font-weight: 500;
             }
+            QPushButton#RunInpaint:enabled {
+                background: #554fd1;
+                color: #ffffff;
+                border-color: #4841c0;
+            }
+            QPushButton#RunInpaint:enabled:hover { background: #4541b9; }
+            QPushButton#RunInpaint:enabled:pressed { background: #373299; }
+            QPushButton#RunInpaint:focus { border-color: #171440; }
+            QPushButton#ResetInpaint:enabled { color: #994545; }
             QWidget#SessionPanel {
-                background: #f5f7fa;
-                border-left: 1px solid #dae2ea;
+                background: #f9faff;
+                border-left: 1px solid #d9deea;
             }
             QLabel#SessionSelectionLabel {
                 color: #475569;
@@ -3167,7 +3213,7 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QWidget#SessionPanel QPushButton {
                 min-height: 18px;
-                padding: 5px 7px;
+                padding: 4px 2px;
                 font-size: 12px;
                 color: #324860;
                 background: transparent;
@@ -3177,7 +3223,7 @@ class AdvancedEditorWindow(QMainWindow):
             QListWidget {
                 background: #ffffff;
                 color: #334155;
-                border: 1px solid #d9ddda;
+                border: 1px solid #d9deea;
                 border-radius: 7px;
                 outline: 0;
                 padding: 4px;
@@ -3188,22 +3234,22 @@ class AdvancedEditorWindow(QMainWindow):
                 border-radius: 5px;
             }
             QListWidget::item:hover {
-                background: #eff6ff;
+                background: #eff0ff;
             }
             QListWidget::item:selected {
-                background: #dbeafe;
-                color: #1d4ed8;
+                background: #e5e7ff;
+                color: #4841c0;
                 font-weight: 700;
             }
             QListWidget::item:selected:active,
             QListWidget::item:selected:!active {
-                background: #dbeafe;
-                color: #1d4ed8;
+                background: #e5e7ff;
+                color: #4841c0;
             }
             QMenu {
                 background: #ffffff;
-                color: #172033;
-                border: 1px solid #cdd2d1;
+                color: #1c2335;
+                border: 1px solid #cbd2df;
                 padding: 5px;
             }
             QMenu::item {
@@ -3211,18 +3257,18 @@ class AdvancedEditorWindow(QMainWindow):
                 border-radius: 5px;
             }
             QMenu::item:selected {
-                background: #eff6ff;
-                color: #1d4ed8;
+                background: #eff0ff;
+                color: #4841c0;
             }
             QToolTip {
-                background: #172033;
+                background: #1c2335;
                 color: #ffffff;
-                border: 1px solid #454d50;
+                border: 1px solid #464c65;
                 padding: 6px 8px;
             }
             QFrame#SaveToast {
-                background: #172033;
-                border: 1px solid #454d50;
+                background: #1c2335;
+                border: 1px solid #464c65;
                 border-radius: 8px;
             }
             QFrame#SaveToast QLabel {
@@ -3236,8 +3282,8 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QProgressDialog#ExportProgressDialog {
                 background: #f8fafc;
-                color: #172033;
-                border: 1px solid #cdd2d1;
+                color: #1c2335;
+                border: 1px solid #cbd2df;
             }
             QProgressDialog#ExportProgressDialog QLabel {
                 color: #334155;
@@ -3254,7 +3300,7 @@ class AdvancedEditorWindow(QMainWindow):
                 color: transparent;
             }
             QProgressBar#ExportProgressBar::chunk {
-                background: #2563eb;
+                background: #554fd1;
                 border-radius: 4px;
             }
             QScrollBar:vertical {
@@ -3267,18 +3313,18 @@ class AdvancedEditorWindow(QMainWindow):
             }
             QScrollBar::handle:vertical {
                 min-height: 32px;
-                background: #9ea9a5;
+                background: #a0a9bf;
                 margin: 2px;
                 border-radius: 3px;
             }
             QScrollBar::handle:horizontal {
                 min-width: 32px;
-                background: #9ea9a5;
+                background: #a0a9bf;
                 margin: 2px;
                 border-radius: 3px;
             }
             QScrollBar::handle:hover, QScrollBar::handle:pressed {
-                background: #6b7b75;
+                background: #68748d;
             }
             QScrollBar::add-line, QScrollBar::sub-line {
                 height: 0;
@@ -3289,10 +3335,10 @@ class AdvancedEditorWindow(QMainWindow):
                 background: transparent;
             }
             QToolBar#ToolRail QToolButton:focus {
-                border-color: #a3cbf6;
+                border-color: #babdff;
             }
             QWidget#ZoomBar QPushButton:focus {
-                border-color: #a3cbf6;
+                border-color: #babdff;
             }
             QWidget#InspectorShell, QScrollArea#InspectorScroll, QWidget#InspectorPanel {
                 background: #f4f7fa;
@@ -3306,31 +3352,32 @@ class AdvancedEditorWindow(QMainWindow):
                 color: #526379;
             }
             QWidget#SessionPanel QPushButton:hover {
-                background: #e6edf5;
+                background: #edeefd;
                 border-color: transparent;
             }
             QWidget#SessionPanel QPushButton:focus {
-                border-color: #608dcc;
+                border-color: #655ed8;
             }
-            QToolButton#PageListMode {
+            QWidget#SessionPanel QPushButton#RefreshPages, QToolButton#PageListMode {
+                padding: 0;
                 background: #fbfdff;
                 border: 1px solid #d7e0e9;
                 border-radius: 4px;
             }
-            QToolButton#PageListMode:hover {
+            QWidget#SessionPanel QPushButton#RefreshPages:hover, QToolButton#PageListMode:hover {
                 background: #edf3f9;
             }
             QToolButton#PageListMode:checked {
-                background: #e1ecfa;
-                border-color: #88a7cc;
+                background: #e5e7ff;
+                border-color: #9c98e2;
             }
-            QToolButton#PageListMode:focus {
-                border-color: #608dcc;
+            QWidget#SessionPanel QPushButton#RefreshPages:focus, QToolButton#PageListMode:focus {
+                border-color: #655ed8;
             }
             QWidget#SessionPanel QListWidget {
                 background: transparent;
                 border: 0;
-                border-top: 1px solid #dae2ea;
+                border-top: 1px solid #d9deea;
                 border-radius: 0;
                 padding: 3px 0;
             }
@@ -3341,13 +3388,13 @@ class AdvancedEditorWindow(QMainWindow):
             + """
             QComboBox QAbstractItemView {
                 background: #ffffff;
-                color: #172033;
+                color: #1c2335;
                 border: 1px solid #a3ada9;
                 border-radius: 6px;
                 outline: 0;
                 padding: 4px;
-                selection-background-color: #dbeafe;
-                selection-color: #1d4ed8;
+                selection-background-color: #e5e7ff;
+                selection-color: #4841c0;
             }
             """
         )
@@ -3595,7 +3642,7 @@ class AdvancedEditorWindow(QMainWindow):
         panel.setMinimumWidth(190)
         panel.setMaximumWidth(280)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(14, 16, 12, 16)
+        layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(10)
 
         title_row = QHBoxLayout()
@@ -3603,8 +3650,14 @@ class AdvancedEditorWindow(QMainWindow):
         title = QLabel("이미지 목록")
         title.setObjectName("PanelTitle")
         title_row.addWidget(title, 1)
-        self.session_refresh_button = QPushButton("새로고침")
-        self.session_refresh_button.setToolTip("편집 중인 페이지를 유지하고 완료된 이미지를 추가합니다.")
+        self.session_refresh_button = QPushButton()
+        self.session_refresh_button.setObjectName("RefreshPages")
+        self.session_refresh_button.setAccessibleName("이미지 목록 새로고침")
+        self.session_refresh_button.setIcon(_editor_icon("refresh", "#405871"))
+        self.session_refresh_button.setIconSize(QSize(16, 16))
+        self.session_refresh_button.setProperty("preserveIcon", True)
+        self.session_refresh_button.setFixedSize(28, 28)
+        self.session_refresh_button.setToolTip("새로고침 · 편집 중인 페이지를 유지하고 완료된 이미지를 추가합니다.")
         self.session_refresh_button.clicked.connect(self._refresh_batch_pages)
         title_row.addWidget(self.session_refresh_button)
         view_button = QToolButton(panel)
@@ -3784,21 +3837,36 @@ class AdvancedEditorWindow(QMainWindow):
             QMessageBox.information(self, "작업 진행 중", "현재 작업이 끝난 뒤 다른 편집 작업을 열어 주세요.")
             return
         dialog = OpenEditorJobDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
             target = dialog.session_path.resolve()
             if target != self.session_path.resolve():
-                loading = startup_dialog("편집 작업을 여는 중…", self)
+                loading = EditorLoadingDialog(parent=self)
+                loading.set_message("편집 작업을 여는 중…", "페이지와 미리보기 준비 중")
+                find_related = target not in self.related_session_paths
                 loading.show()
-                QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
                 try:
-                    self._switch_editor_session(target)
+                    prepared = run_loading_task(
+                        lambda: _prepare_editor_page(target, find_related=find_related)
+                    )
+                except Exception as exc:
+                    loading.hide()
+                    QMessageBox.critical(self, "이미지 전환 실패", str(exc))
+                    return
+                else:
+                    self._switch_editor_session(target, prepared=prepared)
                 finally:
-                    loading.close()
-            if getattr(dialog, "draft", None):
+                    loading.hide()
+                    loading.deleteLater()
+            if getattr(dialog, "draft", None) and self.session_path.resolve() == target:
                 self._preview_history_draft(dialog.draft)
-        dialog.deleteLater()
+        finally:
+            dialog.deleteLater()
 
-    def _switch_editor_session(self, target: Path) -> None:
+    def _switch_editor_session(
+        self, target: Path, *, prepared: Optional[_PreparedEditorPage] = None
+    ) -> None:
         previous = self.session_path
         previous_group = self.related_session_paths
         switching_group = target not in previous_group
@@ -3813,21 +3881,25 @@ class AdvancedEditorWindow(QMainWindow):
             self._preview_timer.stop()
             self._preview_request_serial += 1
             self.session_path = target
-            self.session = load_session(target)
+            self.session = prepared.session if prepared else load_session(target)
             if switching_group:
-                self.editor_batch = editor_batch_for_session(target)
-                self.related_session_paths = (
-                    self.editor_batch["paths"] if self.editor_batch else
-                    related_edit_session_paths(target, self.session, include_batch=False)
-                )
+                if prepared:
+                    self.editor_batch = prepared.batch
+                    self.related_session_paths = prepared.related_paths
+                else:
+                    self.editor_batch = editor_batch_for_session(target)
+                    self.related_session_paths = (
+                        self.editor_batch["paths"] if self.editor_batch else
+                        related_edit_session_paths(target, self.session, include_batch=False)
+                    )
             self._dirty_region_ids = {
                 str(region_id)
                 for region_id in self.session.get("editor_dirty_region_ids", []) or []
                 if str(region_id)
             }
             self.session["editor_dirty_region_ids"] = sorted(self._dirty_region_ids)
-            self.startup_warnings = []
-            self.base_image = self._load_base_image()
+            self.startup_warnings = prepared.warnings if prepared else []
+            self.base_image = prepared.base if prepared else self._load_base_image()
             self.display_image = self.base_image.copy()
             self.display_qimage = _pil_to_qimage(self.display_image)
             self.image_size = self.base_image.size
@@ -3851,7 +3923,10 @@ class AdvancedEditorWindow(QMainWindow):
             self.setWindowTitle(
                 f"MangaTranslator 고급 편집기 - {self.session_path.name}"
             )
-            self.reload_page_preview()
+            if prepared and prepared.layered_preview is not None:
+                self._show_layered_page_preview(*prepared.layered_preview)
+            else:
+                self.reload_page_preview()
             self.status_label.setText(
                 f"편집 이미지를 전환했습니다: {self._session_display_name(target)}"
             )
@@ -4375,7 +4450,7 @@ class AdvancedEditorWindow(QMainWindow):
             QMenu { background: #ffffff; color: #172033; border: 1px solid #cdd2d1;
                     padding: 4px; min-width: 174px; }
             QMenu::item { min-height: 24px; padding: 4px 10px; margin: 1px 0; border-radius: 5px; }
-            QMenu::item:selected { background: #eff6ff; color: #1d4ed8; }
+            QMenu::item:selected { background: #e5e7ff; color: #4841c0; }
             QMenu::separator { height: 1px; background: #e2e8f0; margin: 5px 8px; }
         """)
         reroll_menu.aboutToShow.connect(self.translation_reroll_button.update)
@@ -4785,10 +4860,14 @@ class AdvancedEditorWindow(QMainWindow):
         self.inpaint_progress_timer.timeout.connect(self._update_inpainting_elapsed)
 
         self.inpaint_run_button = QPushButton("브러시 마스크 인페인팅 실행")
+        self.inpaint_run_button.setObjectName("RunInpaint")
+        self.inpaint_run_button.setProperty("preserveIcon", True)
+        self.inpaint_run_button.setIcon(_editor_icon("play", "#ffffff"))
         self.inpaint_run_button.clicked.connect(self.run_inpainting_task)
         clear_mask_button = QPushButton("브러시 마스크 지우기")
         clear_mask_button.clicked.connect(self.clear_inpaint_mask)
         reset_button = QPushButton("인페인팅 결과 초기화")
+        reset_button.setObjectName("ResetInpaint")
         reset_button.clicked.connect(self.reset_inpainting_result)
         layout.addWidget(self.inpaint_run_button)
         layout.addWidget(clear_mask_button)
@@ -5569,8 +5648,15 @@ class AdvancedEditorWindow(QMainWindow):
         fonts_root = (Path(__file__).resolve().parents[1] / "fonts").resolve()
         self._font_catalog = {}
         self._font_path_index = {}
-        for path in self._font_files_under(fonts_root):
-            self._register_font_descriptor(_font_descriptor(path, fonts_root))
+        descriptors = getattr(self, "_startup_font_descriptors", None)
+        if descriptors is None:
+            descriptors = (
+                _font_descriptor(path, fonts_root) for path in self._font_files_under(fonts_root)
+            )
+        else:
+            self._startup_font_descriptors = None
+        for descriptor in descriptors:
+            self._register_font_descriptor(descriptor)
 
         target = self._font_combo_target(extra_target)
         if target:
@@ -8838,10 +8924,12 @@ class AdvancedEditorWindow(QMainWindow):
             self.reload_display_image()
             self.schedule_exact_preview()
             return
+        self._show_layered_page_preview(*render_session_image(self.session))
+
+    def _show_layered_page_preview(self, image, errors) -> None:
         self._preview_request_serial += 1
         self._preview_pending = False
         self._preview_timer.stop()
-        image, errors = render_session_image(self.session)
         self._show_background_image(image)
         self.displaying_rendered_result = True
         self._completed_preview_serial = self._preview_request_serial
@@ -9666,29 +9754,43 @@ def _write_lifecycle_log(message: str) -> None:
         pass
 
 
-def launch(session_path: str | None = None, *, draft=None) -> int:
+def launch(session_path: str | None = None, *, draft=None, loading=None) -> int:
     app = editor_application()
     app.setWindowIcon(QIcon(str(EDITOR_ICON)))
-    app.setQuitOnLastWindowClosed(True)
+    app.setQuitOnLastWindowClosed(False)
     if session_path is None:
         dialog = OpenEditorJobDialog()
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return 0
         session_path = str(dialog.session_path)
         draft = getattr(dialog, "draft", None)
-    resolved_session_path = str(resolve_editor_session_input(session_path))
-    _write_lifecycle_log(f"launch started session={resolved_session_path}")
-    loading = startup_dialog("편집 작업을 여는 중…")
+    if loading is None:
+        register_editor_ui_font()
+        loading = EditorLoadingDialog()
+    loading.set_message("편집 작업을 여는 중…", "페이지와 미리보기 준비 중")
     loading.show()
-    QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+    def prepare():
+        path = resolve_editor_session_input(session_path)
+        _write_lifecycle_log(f"launch started session={path}")
+        prepared = _prepare_editor_page(Path(path))
+        fonts_root = (Path(__file__).resolve().parents[1] / "fonts").resolve()
+        fonts = [
+            _font_descriptor(font_path, fonts_root)
+            for font_path in AdvancedEditorWindow._font_files_under(fonts_root)
+        ]
+        return prepared, fonts
+
     try:
-        window = AdvancedEditorWindow(resolved_session_path)
+        prepared, fonts = run_loading_task(prepare)
+        window = AdvancedEditorWindow(str(prepared.path), prepared=prepared, font_descriptors=fonts)
+        if getattr(window, "_start_maximized", False):
+            window.showMaximized()
+        else:
+            window.showNormal()
     finally:
         loading.hide()
-    if getattr(window, "_start_maximized", False):
-        window.showMaximized()
-    else:
-        window.showNormal()
+    app.setQuitOnLastWindowClosed(True)
     window.raise_()
     window.activateWindow()
 

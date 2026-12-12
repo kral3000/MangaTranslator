@@ -24,11 +24,11 @@ class PageListDelegate(QStyledItemDelegate):
         painter.setClipRect(option.rect)
         painter.setPen(Qt.PenStyle.NoPen)
         if current or hovered or selected:
-            color = "#e1ecfa" if current else "#edf2f7"
+            color = "#e5e7ff" if current else "#f3f5f9"
             painter.setBrush(QColor(color))
             painter.drawRoundedRect(row, 4, 4)
         if current:
-            painter.fillRect(row.x(), row.y() + 5, 2, row.height() - 10, QColor("#527faf"))
+            painter.fillRect(row.x(), row.y() + 5, 2, row.height() - 10, QColor("#554fd1"))
 
         number_rect = row.adjusted(7, 0, 0, 0)
         number_rect.setWidth(26)
@@ -45,11 +45,11 @@ class PageListDelegate(QStyledItemDelegate):
                 icon.paint(painter, thumbnail_rect, Qt.AlignmentFlag.AlignCenter)
             text_left = 67
 
-        text_rect = row.adjusted(text_left, 0, -24, 0)
+        text_rect = row.adjusted(text_left, 0, -22 if selected else -5, 0)
         font = option.font
         font.setBold(current)
         painter.setFont(font)
-        painter.setPen(QColor("#244e82" if current else "#26374b"))
+        painter.setPen(QColor("#373299" if current else "#26374b"))
         file_name = index.data(Qt.ItemDataRole.DisplayRole) or ""
         text = painter.fontMetrics().elidedText(file_name, Qt.TextElideMode.ElideRight, text_rect.width())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter, text)

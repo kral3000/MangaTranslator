@@ -33,7 +33,7 @@ class TagManager(QDialog):
         super().__init__(picker.combo.window())
         self.picker = picker
         self.setWindowTitle("태그 관리")
-        self.setStyleSheet(picker.styleSheet() + "QDialog { background: #f4f7fb; } QTableWidget { background: white; color: #172033; gridline-color: #d5dde8; }")
+        self.setStyleSheet(picker.styleSheet() + "QDialog { background: #f3f5f9; } QTableWidget { background: white; color: #1c2335; gridline-color: #d5dde8; }")
         self.resize(520, 420)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("이름을 수정하거나 색상을 클릭하세요. 변경은 저장할 때 적용됩니다."))
@@ -116,10 +116,10 @@ class FilterManager(QDialog):
         self.setWindowTitle("상단 필터 관리")
         self.resize(560, 430)
         self.setStyleSheet(picker.styleSheet() + """
-            QDialog { background: #f4f7fb; }
+            QDialog { background: #f3f5f9; }
             QListWidget { border: 1px solid #d5dde8; border-radius: 5px; }
             QListWidget::item { padding: 6px 8px; }
-            QListWidget::item:selected { background: #dbeafe; color: #172033; }
+            QListWidget::item:selected { background: #e5e7ff; color: #1c2335; }
         """)
         layout = QVBoxLayout(self)
         description = QLabel("필터 이름은 더블클릭으로 수정하고, 끌어서 순서를 바꾸세요.\n포함할 태그 중 하나라도 있는 폰트를 표시합니다. ‘대사’는 첫 번째에 고정됩니다.")
@@ -232,11 +232,11 @@ class FontDelegate(QStyledItemDelegate):
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         if selected or hovered:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#dbeafe" if selected else "#eff6ff"))
+            painter.setBrush(QColor("#e5e7ff" if selected else "#eff0ff"))
             painter.drawRoundedRect(rect, 5, 5)
         if option.state & QStyle.StateFlag.State_HasFocus:
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor("#2563eb"), 1))
+            painter.setPen(QPen(QColor("#554fd1"), 1))
             painter.drawRoundedRect(rect, 5, 5)
         painter.setFont(option.font)
         metrics = painter.fontMetrics()
@@ -246,7 +246,7 @@ class FontDelegate(QStyledItemDelegate):
             painter.setPen(QColor("#586578"))
             painter.drawText(x, y, prefix)
             x += metrics.horizontalAdvance(prefix + " ")
-        painter.setPen(QColor("#172033"))
+        painter.setPen(QColor("#1c2335"))
         painter.drawText(x, y, metrics.elidedText(name, Qt.TextElideMode.ElideRight, max(0, rect.right() - x - 8)))
         x = rect.left() + 9
         tags = index.data(Qt.ItemDataRole.UserRole + 1) or []
@@ -282,12 +282,12 @@ class FontPicker(QFrame):
         self.group = "대사"
         self.setObjectName("FontPicker")
         self.setStyleSheet("""
-            QFrame#FontPicker { background: #ffffff; border: 1px solid #c4cfdd; border-radius: 6px; }
-            QLineEdit { background: #f4f7fb; color: #172033; border: 1px solid #c4cfdd; border-radius: 4px; padding: 5px 8px; }
+            QFrame#FontPicker { background: #ffffff; border: 1px solid #cbd2df; border-radius: 6px; }
+            QLineEdit { background: #f3f5f9; color: #1c2335; border: 1px solid #cbd2df; border-radius: 4px; padding: 5px 8px; }
             QPushButton { color: #475569; background: transparent; border: 0; border-radius: 4px; padding: 5px 9px; }
-            QPushButton:hover { background: #eff6ff; }
-            QPushButton:checked { color: #1d4ed8; background: #dbeafe; }
-            QPushButton:focus { border: 1px solid #2563eb; }
+            QPushButton:hover { background: #eff0ff; }
+            QPushButton:checked { color: #4841c0; background: #e5e7ff; }
+            QPushButton:focus { border: 1px solid #554fd1; }
             QListWidget { background: white; border: 0; outline: 0; }
             QLabel, QCheckBox { color: #475569; background: transparent; }
         """)
@@ -329,7 +329,7 @@ class FontPicker(QFrame):
         filter_scroll.setStyleSheet("""
             QScrollArea, QScrollArea > QWidget > QWidget { background: #ffffff; border: 0; }
             QScrollBar:horizontal { height: 4px; background: #ffffff; }
-            QScrollBar::handle:horizontal { background: #c4cfdd; border-radius: 2px; min-width: 24px; }
+            QScrollBar::handle:horizontal { background: #cbd2df; border-radius: 2px; min-width: 24px; }
             QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
         """)
         filter_scroll.viewport().installEventFilter(self)

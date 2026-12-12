@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from advanced_editor.standalone import register_editor_ui_font
+from advanced_editor.standalone import LoadingIndicator, register_editor_ui_font
 from advanced_editor.storage_inventory import inventory
 from advanced_editor.storage_preview import StoragePreview
 from core.workspace_cleanup import execute_cleanup, filtered_choices, prepare_cleanup
@@ -214,6 +214,7 @@ class StorageDialog(QDialog):
                 scope = [editor.session_path]
         self.scope = {Path(p) for p in scope}
         self.partial = False
+        self._list_loading_message = ""
         self.jobs = jobs
         self.storage_changed = False
         self.catalog = None
@@ -328,7 +329,7 @@ class StorageDialog(QDialog):
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        for i, w in ((0, 32), (2, 85), (3, 80), (4, 136)):
+        for i, w in ((0, 32), (3, 80)):
             self.tree.setColumnWidth(i, w)
         self.tree.setIndentation(12)
         if self.kind == "sessions":
@@ -337,7 +338,9 @@ class StorageDialog(QDialog):
             2, "페이지" if self.kind == "sessions" else "상태"
         )
         self.tree.setColumnWidth(2, 66 if self.kind == "sessions" else 90)
-        self.tree.setColumnWidth(4, 119)
+        self.tree.ensurePolished()
+        date_width = self.tree.fontMetrics().horizontalAdvance("8888-88-88 88:88")
+        self.tree.setColumnWidth(4, max(128, date_width + 20))
         listing.addWidget(self.tree, 1)
         inspection = QWidget()
         pane = QVBoxLayout(inspection)
@@ -369,6 +372,9 @@ class StorageDialog(QDialog):
         self.select_mode.setChecked(self.kind != "sessions")
         self.select_mode.setVisible(self.kind == "sessions")
         footer.addWidget(self.select_mode)
+        self.list_loader = LoadingIndicator(search=True)
+        self.list_loader.hide()
+        footer.addWidget(self.list_loader)
         footer.addWidget(self.status, 1)
         self.open = QPushButton("열기")
         self.trash = QPushButton("휴지통으로")
@@ -490,22 +496,37 @@ class StorageDialog(QDialog):
             if catalog.rows is not None or not same_view:
                 self._populate(catalog.rows or [])
             catalog.updated.connect(self._catalog_update)
-        if catalog.rows is None:
-            self.status.setText("작업을 찾는 중…")
-        if force:
-            self.status.setText("목록을 갱신하는 중…")
+        if kind != "sessions":
+            if catalog.rows is None:
+                self.status.setText("작업을 찾는 중…")
+            if force:
+                self.status.setText("목록을 갱신하는 중…")
         catalog.load(
             self.jobs if kind == "sessions" and not force else None, force=force
         )
-        if kind == "sessions" and self.select_mode.isChecked():
-            catalog.request_sizes()
+        if kind == "sessions":
+            if catalog.running and (force or self.jobs is None):
+                message = "작업 목록을 갱신하는 중…" if force else "작업을 찾는 중…"
+                if self.partial:
+                    message = "최근 작업 표시 중 · 전체 목록을 찾는 중…"
+                self._set_list_loading(message)
+            if self.select_mode.isChecked():
+                catalog.request_sizes()
         self.jobs = None
+
+    def _set_list_loading(self, message=""):
+        self._list_loading_message = message
+        self.list_loader.setVisible(bool(message))
+        if message:
+            self.status.setToolTip("")
+            self.status.setText(message)
 
     def _catalog_update(self, mode, value):
         if self.sender() is not self.catalog:
             return
         if mode in {"rows", "recent"}:
             self.partial = mode == "recent"
+            self._set_list_loading("최근 작업 표시 중 · 전체 목록을 찾는 중…" if self.partial else "")
             self._populate(value)
         elif mode == "sizes":
             self.tree.blockSignals(True)
@@ -514,6 +535,7 @@ class StorageDialog(QDialog):
                     self.items[key].setText(3, size_text(size))
             self.tree.blockSignals(False)
         elif mode == "error":
+            self._set_list_loading()
             self.status.setText(value)
             self.status.setToolTip(value)
 
@@ -741,8 +763,8 @@ class StorageDialog(QDialog):
     def _summary(self, *_):
         rows = self._selected()
         total = sum(not i.isHidden() for i in self.items.values())
-        if self.partial:
-            self.status.setText("최근 작업 표시 중 · 전체 목록을 찾는 중…")
+        if self._list_loading_message:
+            self.status.setText(self._list_loading_message)
         elif total:
             self.status.setText(
                 f"{total}개"
@@ -752,7 +774,10 @@ class StorageDialog(QDialog):
             self.status.setText(
                 "검색 결과 없음" if self.search.text() else "표시할 항목이 없습니다"
             )
-        if self.kind == "sessions" and self.catalog and self.catalog.invalid_count and not self.partial:
+        if (
+            self.kind == "sessions" and self.catalog and self.catalog.invalid_count
+            and not self.partial and not self._list_loading_message
+        ):
             self.status.setText(f"{self.status.text()} · 읽기 실패 {self.catalog.invalid_count}개")
         self.trash.setEnabled(
             bool(rows)

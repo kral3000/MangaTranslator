@@ -69,12 +69,12 @@ class JobRow(QWidget):
         )
         self.setToolTip(job["target"] + "\n" + detail + "\n" + job["session_path"])
         colors = {
-            "queued": "#c4cfdd",
-            "running": "#93c5fd",
+            "queued": "#cbd2df",
+            "running": "#a9afff",
             "ready": "#86efac",
             "error": "#fcd34d",
         }
-        self.detail.setStyleSheet("color: " + colors.get(job["state"], "#c4cfdd") + ";")
+        self.detail.setStyleSheet("color: " + colors.get(job["state"], "#cbd2df") + ";")
         if self._pending:
             self.action.setText("대기 취소" if job["state"] == "queued" else "중단")
             self.action.setEnabled(not job["cancel"].is_set())
@@ -211,19 +211,19 @@ class AiJobFeedback(QWidget):
         content.addWidget(history)
         self.rows = {}
         self.setStyleSheet("""
-            QPushButton, QSpinBox { color: #f8fafc; background: #364152;
-                border: 1px solid #4b5a6f; border-radius: 5px; min-height: 0; padding: 3px 5px; }
-            QPushButton:hover { background: #475569; border-color: #93c5fd; }
-            QPushButton:focus, QSpinBox:focus { border-color: #93c5fd; }
+            QPushButton, QSpinBox { color: #f8fafc; background: #343951;
+                border: 1px solid #505875; border-radius: 5px; min-height: 0; padding: 3px 5px; }
+            QPushButton:hover { background: #475569; border-color: #a9afff; }
+            QPushButton:focus, QSpinBox:focus { border-color: #a9afff; }
             QPushButton:disabled { color: #a8b4c4; background: #303a49; }
-            QPushButton#AiJobSummary { background: #273745; border: 1px solid #415363; border-radius: 4px; }
-            QPushButton#AiJobSummary:hover { background: #344a5d; }
-            QPushButton#AiJobSummary:focus { border-color: #a3cbf6; }
-            QFrame#AiJobPopup { background: #252d3a; border: 1px solid #4b5a6f; }
-            QScrollArea, QScrollArea > QWidget > QWidget { background: #252d3a; }
+            QPushButton#AiJobSummary { background: #343951; border: 1px solid #4b526f; border-radius: 4px; }
+            QPushButton#AiJobSummary:hover { background: #414967; }
+            QPushButton#AiJobSummary:focus { border-color: #babdff; }
+            QFrame#AiJobPopup { background: #272b40; border: 1px solid #505875; }
+            QScrollArea, QScrollArea > QWidget > QWidget { background: #272b40; }
             QLabel { color: #e5e7eb; font-size: 12px; }
             QLabel#AiJobTitle { font-weight: 600; }
-            QLabel#AiJobDetail { color: #c4cfdd; }
+            QLabel#AiJobDetail { color: #cbd2df; }
             QLabel#AiJobSummaryTitle { color: #f8fafc; font-size: 14px; font-weight: 600; }
             QLabel#AiJobSummaryBadge {
                 background: #2b3544; color: #cbd5e1; border-radius: 4px;
@@ -231,7 +231,7 @@ class AiJobFeedback(QWidget):
             }
             QLabel#AiJobSummaryBadge[active="false"] { background: transparent; }
             QLabel#AiJobSummaryBadge[active="true"][status="running"] {
-                background: #203e62; color: #bfdbfe;
+                background: #403c71; color: #bfdbfe;
             }
             QLabel#AiJobSummaryBadge[active="true"][status="ready"] {
                 background: #23463d; color: #bbf7d0;
