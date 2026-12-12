@@ -207,6 +207,8 @@ _EXACT = {
     "minimal": "최소",
     "none": "없음",
     "xhigh": "매우 높음",
+    "ultra": "울트라",
+    "persistent": "지속 추론",
     "max": "최대",
     "one-step": "한 번에 처리",
     "two-step": "두 단계 처리",

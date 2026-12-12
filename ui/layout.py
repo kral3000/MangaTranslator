@@ -101,6 +101,44 @@ PADDLE_OCR_VL_LANGUAGES = [
 
 js_credits = """
 function() {
+    // Follow the actual Gradio selection, including keyboard and overflow navigation.
+    const tabs = document.querySelector('#studio-tabs > .tab-wrapper [role="tablist"]');
+    if (tabs && !tabs.dataset.tracked) {
+        tabs.dataset.tracked = 'true';
+        const syncMarker = () => {
+            const current = tabs.querySelector('[role="tab"][aria-selected="true"]');
+            tabs.style.setProperty('--tab-offset', (current?.offsetLeft || 0) + 'px');
+            tabs.style.setProperty('--tab-scale', (current?.offsetWidth || 0) / 100);
+        };
+        syncMarker();
+        new ResizeObserver(syncMarker).observe(tabs);
+        new MutationObserver(syncMarker).observe(tabs, {
+            subtree: true, childList: true, attributeFilter: ['aria-selected']
+        });
+    }
+
+    // Keep the dictionary's type-to-filter behavior without showing an editing
+    // cursor on the selected title. Only actual typing enters search mode.
+    document.querySelectorAll('.character-profile-picker').forEach(picker => {
+        if (picker.dataset.tracked) return;
+        picker.dataset.tracked = 'true';
+        picker.addEventListener('beforeinput', () => picker.classList.add('searching'));
+        picker.addEventListener('focusout', () => picker.classList.remove('searching'));
+    });
+
+    const nav = document.getElementById('settings-nav');
+    if (nav && !nav.dataset.tracked) {
+        nav.dataset.tracked = 'true';
+        nav.addEventListener('click', event => {
+            if (!event.target.closest('.nav-button:not(.nav-button-selected)')) return;
+            const header = document.getElementById('config-button-row');
+            if (header && header.getBoundingClientRect().top < 0) {
+                const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+                header.scrollIntoView({behavior: reduced ? 'instant' : 'smooth', block: 'start'});
+            }
+        });
+    }
+
     const editorStatus = document.getElementById('image_editor_status_message');
     if (editorStatus) {
         editorStatus.setAttribute('role', 'status');
@@ -119,13 +157,13 @@ function() {
         newContent.innerHTML = 'made by <a href="https://github.com/meangrinch">grinnch</a> with ❤️'; // credits
 
         newContent.style.textAlign = 'center';
-        newContent.style.paddingTop = '50px';
-        newContent.style.color = 'lightgray';
+        newContent.style.paddingTop = '22px';
+        newContent.style.color = 'var(--body-text-color-subdued)';
 
         // Style the hyperlink
         const link = newContent.querySelector('a');
         if (link) {
-            link.style.color = 'gray';
+            link.style.color = 'inherit';
             link.style.textDecoration = 'underline';
         }
 
@@ -138,6 +176,10 @@ startup_preference_head = """
 <!-- Document scrollbar rules belong in the head. Gradio scopes media queries
      from css_paths to descendants of the component container. -->
 <style>
+/* Gradio's overflow:hidden otherwise traps sticky navigation in a non-scrolling ancestor. */
+@media (min-width: 701px) and (min-height: 520px) {
+    .gradio-container:has(#studio-tabs) { overflow: clip !important; }
+}
 @media (pointer: fine) and (forced-colors: none) {
     :root { --translator-scroll-thumb: #788580; }
     :root.dark, :root:has(body.dark, .gradio-container.dark) {
@@ -642,16 +684,36 @@ def create_layout(
     with gr.Blocks(
         title="MangaTranslator",
         theme=gr.themes.Default(
-            font=[gr.themes.Font("Noto Sans KR"), "Malgun Gothic", "Segoe UI", "sans-serif"],
+            primary_hue="indigo",
+            secondary_hue="indigo",
+            neutral_hue="slate",
+            font=["KoPubWorldDotum_Pro", "Noto Sans KR", "Malgun Gothic", "Segoe UI", "sans-serif"],
         ).set(
-            border_color_primary="#d9ddda",
-            border_color_primary_dark="#454d50",
-            input_border_color="#cdd2d1",
-            input_border_color_dark="#65706d",
-            input_border_color_focus="#507585",
-            input_border_color_focus_dark="#a5c5da",
-            button_secondary_border_color="#cdd2d1",
-            button_secondary_border_color_dark="#65706d",
+            body_background_fill="#f3f5f9", body_background_fill_dark="#151822",
+            body_text_color="#1c2335", body_text_color_dark="#eef0fa",
+            body_text_color_subdued="#59647a", body_text_color_subdued_dark="#b8bfd2",
+            block_background_fill="#ffffff", block_background_fill_dark="#202432",
+            background_fill_primary="#ffffff", background_fill_primary_dark="#202432",
+            background_fill_secondary="#edf0f7", background_fill_secondary_dark="#292f40",
+            border_color_primary="#d9deea", border_color_primary_dark="#3b4356",
+            block_border_color="*border_color_primary", block_radius="10px",
+            block_label_text_color="*body_text_color", block_label_text_weight="600",
+            block_info_text_color="*body_text_color_subdued", block_info_text_size="13px",
+            input_border_color="#cbd2df", input_border_color_dark="#505b73",
+            input_border_color_focus="#5b56cf", input_border_color_focus_dark="#a9afff",
+            input_background_fill="#ffffff", input_background_fill_dark="#191d29",
+            input_placeholder_color="#69748a", input_placeholder_color_dark="#a5afc6",
+            input_radius="6px", input_shadow="none", block_shadow="none",
+            button_primary_background_fill="#554fd1", button_primary_background_fill_hover="#4541b9",
+            button_primary_background_fill_dark="#635de0", button_primary_background_fill_hover_dark="#6e68e5",
+            button_primary_text_color="#ffffff", button_primary_text_color_dark="#ffffff",
+            button_secondary_background_fill="*block_background_fill",
+            button_secondary_background_fill_dark="#292f40",
+            button_secondary_background_fill_hover_dark="#394157",
+            button_secondary_border_color_dark="#505b73",
+            button_secondary_background_fill_hover="*background_fill_secondary",
+            button_secondary_border_color="*input_border_color",
+            button_secondary_text_color="*body_text_color",
         ),
         js=js_credits,
         head=startup_preference_head + MOTION_HEAD,
@@ -772,10 +834,10 @@ def create_layout(
         )
 
         # --- Define UI Components ---
-        with gr.Tabs():
-            with gr.TabItem("Translator"):
-                with gr.Row():
-                    with gr.Column(scale=1):
+        with gr.Tabs(elem_id="studio-tabs"):
+            with gr.TabItem("Translator", elem_id="single-translator-tab"):
+                with gr.Row(elem_classes=["translation-workspace"]):
+                    with gr.Column(scale=1, min_width=310, elem_classes=["translation-source"]):
                         input_image = gr.Image(
                             type="filepath",
                             label="Upload Image",
@@ -797,28 +859,11 @@ def create_layout(
                             label="Special Instructions",
                             placeholder="Give the LLM optional context, formatting instructions, etc.",
                             value=saved_settings.get("special_instructions", ""),
-                            lines=8,
+                            lines=4,
                             max_lines=20,
                             elem_id="translator_special_instructions",
                         )
-                        with gr.Accordion("Translation Settings", open=True):
-                            # Hidden state to store original language selection before manga-ocr forces Japanese
-                            original_language_state = gr.State(
-                                value=saved_settings.get("input_language", "Japanese")
-                            )
-                            input_language = gr.Dropdown(
-                                SOURCE_LANGUAGES,
-                                label="Source Language",
-                                value=saved_settings.get("input_language", "Japanese"),
-                                allow_custom_value=True,
-                            )
-                            output_language = gr.Dropdown(
-                                TARGET_LANGUAGES,
-                                label="Target Language",
-                                value=saved_settings.get("output_language", "English"),
-                                allow_custom_value=True,
-                            )
-                    with gr.Column(scale=1):
+                    with gr.Column(scale=1, min_width=310, elem_classes=["translation-output"]):
                         with gr.Column(scale=0, elem_classes=["translation-result-slot"]):
                             output_image = gr.Image(
                                 type="pil",
@@ -830,12 +875,33 @@ def create_layout(
                             with gr.Column(visible=False, elem_classes=["translation-wait"]) as single_wait_group:
                                 gr.HTML(MOTION_HTML, padding=False)
                                 single_wait_count = gr.HTML(padding=False)
+                        with gr.Accordion("Translation Settings", open=True, elem_classes=["language-settings"]):
+                            # Hidden state to store original language selection before manga-ocr forces Japanese
+                            original_language_state = gr.State(
+                                value=saved_settings.get("input_language", "Japanese")
+                            )
+                            with gr.Row(elem_classes=["language-pair"]):
+                                input_language = gr.Dropdown(
+                                    SOURCE_LANGUAGES,
+                                    label="Source Language",
+                                    value=saved_settings.get("input_language", "Japanese"),
+                                    allow_custom_value=True,
+                                    min_width=120,
+                                )
+                                output_language = gr.Dropdown(
+                                    TARGET_LANGUAGES,
+                                    label="Target Language",
+                                    value=saved_settings.get("output_language", "English"),
+                                    allow_custom_value=True,
+                                    min_width=120,
+                                )
                         status_message = gr.Textbox(
                             label="Status",
                             interactive=False,
+                            placeholder="번역을 시작하면 진행 상황이 표시됩니다.",
                             elem_id="translator_status_message",
                         )
-                        with gr.Row():
+                        with gr.Row(elem_classes=["result-files"]):
                             translator_saved_file = gr.File(
                                 label="저장된 결과 파일",
                                 interactive=False,
@@ -847,7 +913,7 @@ def create_layout(
                                 visible=False,
                             )
                         editor_session_state = gr.State(value="")
-                        with gr.Row():
+                        with gr.Row(elem_classes=["translation-actions"]):
                             translate_button = gr.Button("Translate", variant="primary", interactive=False)
                             clear_button = gr.Button("Clear")
                             cancel_button = gr.Button(
@@ -966,23 +1032,26 @@ def create_layout(
                     elem_classes=["editor-status-callout"],
                 )
 
-            with gr.TabItem("Batch"):
-                with gr.Row():
-                    with gr.Column(scale=1):
-                        input_files = gr.File(
-                            label="Upload Entire Folder",
-                            file_count="directory",
-                            file_types=["image"],
-                            type="filepath",
-                            elem_id="batch_folder_upload",
-                        )
-                        input_zip = gr.File(
-                            label="Upload ZIP Archive (preserves directory structure)",
-                            file_count="single",
-                            file_types=[".zip"],
-                            type="filepath",
-                            elem_id="batch_zip_upload",
-                        )
+            with gr.TabItem("Batch", elem_id="batch-translator-tab"):
+                with gr.Row(elem_classes=["translation-workspace"]):
+                    with gr.Column(scale=1, min_width=310, elem_classes=["translation-source"]):
+                        with gr.Row(elem_classes=["batch-sources"]):
+                            input_files = gr.File(
+                                label="Upload Entire Folder",
+                                min_width=150,
+                                file_count="directory",
+                                file_types=["image"],
+                                type="filepath",
+                                elem_id="batch_folder_upload",
+                            )
+                            input_zip = gr.File(
+                                label="Upload ZIP Archive (preserves directory structure)",
+                                min_width=150,
+                                file_count="single",
+                                file_types=[".zip"],
+                                type="filepath",
+                                elem_id="batch_zip_upload",
+                            )
                         batch_native_folder_path = gr.Textbox(visible=False)
                         batch_native_zip_path = gr.Textbox(visible=False)
                         batch_native_folder_button = gr.Button(
@@ -1002,35 +1071,12 @@ def create_layout(
                             filterable=False,
                             visible=False,
                         )
-                        with gr.Accordion("Translation Settings", open=True):
-                            # Hidden state to store original language selection before manga-ocr forces Japanese
-                            batch_original_language_state = gr.State(
-                                value=saved_settings.get(
-                                    "batch_input_language", "Japanese"
-                                )
-                            )
-                            batch_input_language = gr.Dropdown(
-                                SOURCE_LANGUAGES,
-                                label="Source Language",
-                                value=saved_settings.get(
-                                    "batch_input_language", "Japanese"
-                                ),
-                                allow_custom_value=True,
-                            )
-                            batch_output_language = gr.Dropdown(
-                                TARGET_LANGUAGES,
-                                label="Target Language",
-                                value=saved_settings.get(
-                                    "batch_output_language", "English"
-                                ),
-                                allow_custom_value=True,
-                            )
                         batch_character_profile = build_character_profile_panel("batch")
                         batch_special_instructions = gr.Textbox(
                             label="Special Instructions",
                             placeholder="Give the LLM optional context, formatting instructions, etc.",
                             value=saved_settings.get("batch_special_instructions", ""),
-                            lines=8,
+                            lines=4,
                             max_lines=20,
                             elem_id="batch_special_instructions",
                         )
@@ -1110,7 +1156,7 @@ def create_layout(
                                 "previous pages."
                             ),
                         )
-                    with gr.Column(scale=1):
+                    with gr.Column(scale=1, min_width=310, elem_classes=["translation-output"]):
                         with gr.Column(scale=0, elem_classes=["translation-result-slot"]):
                             batch_output_gallery = gr.Gallery(
                                 label="Translated Images",
@@ -1124,12 +1170,39 @@ def create_layout(
                             with gr.Column(visible=False, elem_classes=["translation-wait"]) as batch_wait_group:
                                 gr.HTML(MOTION_HTML, padding=False)
                                 batch_wait_count = gr.HTML(padding=False)
+                        with gr.Accordion("Translation Settings", open=True, elem_classes=["language-settings"]):
+                            # Hidden state to store original language selection before manga-ocr forces Japanese
+                            batch_original_language_state = gr.State(
+                                value=saved_settings.get(
+                                    "batch_input_language", "Japanese"
+                                )
+                            )
+                            with gr.Row(elem_classes=["language-pair"]):
+                                batch_input_language = gr.Dropdown(
+                                    SOURCE_LANGUAGES,
+                                    label="Source Language",
+                                    value=saved_settings.get(
+                                        "batch_input_language", "Japanese"
+                                    ),
+                                    allow_custom_value=True,
+                                    min_width=120,
+                                )
+                                batch_output_language = gr.Dropdown(
+                                    TARGET_LANGUAGES,
+                                    label="Target Language",
+                                    value=saved_settings.get(
+                                        "batch_output_language", "English"
+                                    ),
+                                    allow_custom_value=True,
+                                    min_width=120,
+                                )
                         batch_status_message = gr.Textbox(
                             label="Status",
                             interactive=False,
+                            placeholder="번역을 시작하면 진행 상황이 표시됩니다.",
                             elem_id="batch_status_message",
                         )
-                        with gr.Row():
+                        with gr.Row(elem_classes=["result-files"]):
                             batch_success_zip_file = gr.File(
                                 label="Successful Files ZIP",
                                 interactive=False,
@@ -1147,7 +1220,7 @@ def create_layout(
                             interactive=True,
                             filterable=False,
                         )
-                        with gr.Row():
+                        with gr.Row(elem_classes=["translation-actions"]):
                             batch_process_button = gr.Button(
                                 "Start Batch Translating", variant="primary", interactive=False
                             )
@@ -1157,7 +1230,7 @@ def create_layout(
                             batch_advanced_editor_button = gr.Button(
                                 "고급 편집기 열기", visible=False
                             )
-                            batch_clear_button = gr.Button("Clear", variant="stop")
+                            batch_clear_button = gr.Button("Clear")
 
             with gr.TabItem("Config", elem_id="settings-tab-container"):
                 config_initial_provider = initial_provider
@@ -1165,11 +1238,12 @@ def create_layout(
                 config_initial_models_choices = initial_models_choices
 
                 with gr.Row(elem_id="config-button-row"):
+                    gr.Markdown("## 번역기 설정", elem_classes=["settings-title"])
                     save_config_btn = gr.Button(
-                        "Save Config", variant="primary", scale=3
+                        "Save Config", variant="primary", scale=0, min_width=120
                     )
                     reset_defaults_btn = gr.Button(
-                        "Reset Defaults", variant="secondary", scale=1
+                        "Reset Defaults", variant="secondary", scale=0, min_width=120
                     )
 
                 # Assign specific ID for JS targeting
@@ -1180,17 +1254,21 @@ def create_layout(
                         nav_buttons = []
                         setting_groups = []
                         categories = (
-                            "Detection", "Cleaning", "Translation", "Rendering",
-                            "태그별 렌더링", "OSB Text", "Output", "Other",
+                            ("Detection", "detect"), ("Cleaning", "clean"),
+                            ("Translation", "translate"), ("Rendering", "render"),
+                            ("태그별 렌더링", "tags"), ("OSB Text", "outside"),
+                            ("Output", "output"), ("Other", "other"),
                         )
-                        for index, title in enumerate(categories):
+                        for index, (title, icon) in enumerate(categories):
                             classes = ["nav-button"]
                             if index == 0:
                                 classes.append("nav-button-selected")
-                            nav_buttons.append(gr.Button(title, elem_classes=classes))
+                            nav_buttons.append(gr.Button(
+                                title, elem_id=f"settings-{icon}", elem_classes=classes
+                            ))
                         with gr.Row(elem_id="compact-settings-nav"):
                             settings_category = gr.Dropdown(
-                                choices=[(title, i) for i, title in enumerate(categories)],
+                                choices=[(title, i) for i, (title, _) in enumerate(categories)],
                                 value=0,
                                 label="설정 항목",
                                 filterable=False,

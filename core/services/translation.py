@@ -905,6 +905,31 @@ def _format_previous_context_prompt_note(
     return ""
 
 
+def _korean_dialogue_rules(input_language: str, output_language: str) -> str:
+    if input_language != "Japanese" or output_language != "Korean":
+        return ""
+    return (
+        "- **Korean Dialogue Pauses:** In Korean dialogue and thoughts, place pauses where they read naturally. "
+        "For a leading Japanese ellipsis, use a trailing ellipsis if the Korean line "
+        "trails off (……そうなんだ → 그렇구나...), put the pause inside the line if "
+        "the speaker hesitates mid-sentence (……じゃあ、行こう → 그럼... 가자), or "
+        "omit it if the pause adds nothing in Korean. Keep the ellipsis at the start "
+        "when a silence before speaking is an important beat. Never move a pause "
+        "to another balloon. Preserve ellipsis-only items exactly and keep original "
+        "punctuation in the OCR transcription.\n"
+        "- **Korean Dialogue Voice:** 대사는 앞뒤로 이어 읽고, 이 인물이 지금 상대에게 실제로 할 법한 말로 옮긴다. "
+        "화자별 말버릇과 호칭, 나이와 친밀감, 평소 말의 길이와 존대 수준을 살리되 감정이 흔들리는 순간도 반영한다. "
+        "주어와 대명사는 한국어에서 필요한 만큼만 쓰고, 일본어의 긴 부탁이나 돌려 말하는 표현은 그 속뜻과 말의 세기에 맞게 풀어낸다. "
+        "가볍게 떠보는 ‘다 알면서?’, 쑥스러워 툭 던지는 ‘그럼... 같이 가든가’, 선배에게 머뭇대며 부탁하는 "
+        "‘그 얘긴 안 하시면 안 돼요?’처럼 어미와 호흡으로 관계를 보여 준다. 예시는 말맛의 참고이고, 작품별 화자 지침과 직접 요청을 우선한다.\n"
+        "- **Korean Localization:** 한국 독자가 직역만 보고는 감을 잡기 어려운 관용구, 농담, 유행어는 "
+        "장면에서 웃기거나 찔리는 지점이 바로 전해지도록 비슷한 쓰임의 한국어로 재치 있게 바꾼다. "
+        "예를 들어 고백도 하기 전에 데이트 코스부터 짜는 친구에게 気が早いな는 ‘김칫국부터 마시네’처럼 받아칠 수 있다. "
+        "그림이나 뒤의 대사에 걸리는 말장난과 복선, 일본 배경의 고유명사와 문화적 단서는 살린다. "
+        "뜻이 잘 통하는 대사는 담백하게 두고, 속어나 사투리도 그 화자가 쓸 법한 만큼만 쓴다."
+    )
+
+
 def _build_system_prompt_translation(
     output_language: str,
     mode: str,
@@ -912,6 +937,7 @@ def _build_system_prompt_translation(
     full_page_context: bool = False,
     previous_context_image_count: int = 0,
     previous_context_text_count: int = 0,
+    input_language: str = "",
 ) -> str:
     direction = (
         "right-to-left"
@@ -963,6 +989,9 @@ def _build_system_prompt_translation(
         ruby_rule = """
 - **Ruby/Furigana:** When small phonetic ruby is attached to larger base text in an image, preserve it in the transcription as `BASE{RUBY}`. Unless an explicit user-provided character-name mapping specifies another target spelling, treat RUBY as the author's authoritative intended reading. For person names and other proper nouns, transliterate RUBY into the target language; never guess a competing reading from BASE. Remove the annotation and braces from the translation, and never output ruby as a separate item."""  # noqa
 
+    dialogue_rules = _korean_dialogue_rules(input_language, output_language)
+    dialogue_section = f"\n{dialogue_rules}" if dialogue_rules else ""
+    ellipsis_fidelity = "meaningful ellipses" if dialogue_rules else "ellipses"
     core_rules = f"""
 ## CORE RULES
 - **Reading Context:** The {input_type} are presented in a {direction} reading order. Do not reorder them.
@@ -970,8 +999,8 @@ def _build_system_prompt_translation(
 - **Cohesion:** Treat the input items as a continuous narrative only for tone, context, and word choice. Do not change item boundaries.{cohesion_visual}
 - **Fidelity:** Focus on intent; translate functionally rather than literally.
 - **Conciseness:** Keep translations idiomatic and concise.
-- **Punctuation:** Replace ellipses (e.g., "…") with consecutive periods (e.g., "...").
-- **Sentence Endings:** Do not end translated dialogue, monologue, narration, or sound effects with a single period (`.`, `。`, or `．`). Preserve question marks, exclamation marks, ellipses, decimal points, and punctuation-only items. This applies only to translations; preserve the original punctuation in OCR transcriptions.
+- **Punctuation:** Replace ellipses (e.g., "…") with consecutive periods (e.g., "...").{dialogue_section}
+- **Sentence Endings:** Do not end translated dialogue, monologue, narration, or sound effects with a single period (`.`, `。`, or `．`). Preserve question marks, exclamation marks, {ellipsis_fidelity}, decimal points, and punctuation-only items. This applies only to translations; preserve the original punctuation in OCR transcriptions.
 - **Quotes:** Do not wrap the translated text in quotation marks unless they are explicitly present in the source text.
 {ruby_rule}
 - **Text Types:**
@@ -2085,6 +2114,7 @@ def _normalize_two_step_tagged_value(value: Any) -> str:
 def _build_rosetta_instruction(
     output_language: str,
     special_instructions: Optional[str] = None,
+    input_language: str = "",
 ) -> str:
     """Build instruction prompt for YanoljaNEXT Rosetta translation models.
 
@@ -2098,6 +2128,9 @@ def _build_rosetta_instruction(
         f"Context: Manga dialogue, sound effects, and narration.\n"
         f"Tone: Natural-sounding manga localization"
     )
+    dialogue_rules = _korean_dialogue_rules(input_language, output_language)
+    if dialogue_rules:
+        instruction += "\n" + dialogue_rules
 
     if special_instructions and special_instructions.strip():
         glossary_lines = []
@@ -2514,6 +2547,7 @@ def call_translation_api_batch(
         previous_context_images=previous_context_images,
         previous_context_texts=cleaned_previous_texts,
         outside_text_policy=outside_text_policy,
+        translation_rules=_korean_dialogue_rules(input_language, output_language),
     )
     cached_translation, cached_ocr_texts = cache.get_translation(cache_key)
     if cached_translation is not None:
@@ -2706,6 +2740,7 @@ Do not repeat the source text and do not add labels or explanations.
                 translation_system = _build_rosetta_instruction(
                     output_language,
                     config.special_instructions,
+                    input_language=input_language,
                 )
                 translation_prompt = _build_rosetta_source_prompt(formatted_texts)
                 translation_parts = []  # text-only model, no image parts
@@ -2719,6 +2754,7 @@ Do not repeat the source text and do not add labels or explanations.
                     ),
                     previous_context_image_count=previous_context_image_count,
                     previous_context_text_count=previous_context_text_count,
+                    input_language=input_language,
                 )
             translation_response_text = _call_llm_endpoint(
                 config,
@@ -2863,6 +2899,7 @@ after `||`.
                 ),
                 previous_context_image_count=previous_context_image_count,
                 previous_context_text_count=previous_context_text_count,
+                input_language=input_language,
             )
             if outside_text_policy:
                 one_step_system += (

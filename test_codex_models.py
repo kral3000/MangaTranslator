@@ -86,6 +86,29 @@ class CodexModelsTest(unittest.TestCase):
                 "chosen-model",
             )
 
+    def test_astra_63_uses_advertised_efforts_and_dispatches_low(self):
+        model = "gpt-6.3-astra"
+        catalog = [{"model": "gpt-6.2-sol"}, {
+            "model": model,
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": effort} for effort in ("low", "high", "persistent")
+            ],
+        }]
+        with (
+            patch.object(codex, "_catalog", catalog),
+            patch.object(translation, "call_codex_endpoint", return_value='{}') as call,
+        ):
+            self.assertEqual(_codex_models(), [model, "gpt-6.2-sol"])
+            visible, choices, default = ui_utils.get_reasoning_effort_config("Codex", model)
+            self.assertTrue(visible)
+            self.assertEqual(choices, ["persistent", "high", "low"])
+            self.assertEqual(default, "low")
+            self.assertNotIn("%", ui_utils.get_reasoning_effort_info_text("Codex", model, choices))
+            config = TranslationConfig(provider="Codex", model_name=model, reasoning_effort=default)
+            translation._call_llm_endpoint(config, [], "test")
+            self.assertEqual(call.call_args.kwargs["model_name"], model)
+            self.assertEqual(call.call_args.kwargs["reasoning_effort"], "low")
+
     def test_dispatch_and_two_step_ocr_share_usage_accounting(self):
         config = TranslationConfig(provider="Codex", model_name="new-model")
         usage = {}

@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
+from core.caching import UnifiedCache
 from core.config import (
     MangaTranslatorConfig,
     RenderingConfig,
@@ -21,6 +22,9 @@ from core.pipeline import (
     _restore_punctuation_only_speech,
 )
 from core.services.translation import (
+    _build_rosetta_instruction,
+    _build_system_prompt_translation,
+    _korean_dialogue_rules,
     _normalize_local_gemma_tag,
     call_translation_api_batch,
 )
@@ -33,6 +37,37 @@ from core.text.text_processing import extract_translation_tag
 
 
 class DialogueTagsTest(unittest.TestCase):
+    def test_japanese_to_korean_dialogue_rules_are_shared_without_changing_ocr(self):
+        rules = _korean_dialogue_rules("Japanese", "Korean")
+        self.assertIn("Korean Dialogue Voice", rules)
+        self.assertIn("Korean Localization", rules)
+        for mode in ("one-step", "two-step"):
+            with self.subTest(mode=mode):
+                prompt = _build_system_prompt_translation(
+                    "Korean", mode, "rtl", input_language="Japanese"
+                )
+                self.assertIn("그렇구나...", prompt)
+                self.assertIn(rules, prompt)
+                self.assertIn("그럼... 가자", prompt)
+                self.assertIn("silence before speaking is an important beat", prompt)
+                self.assertIn("Preserve ellipsis-only items exactly", prompt)
+                self.assertIn("punctuation in the OCR transcription", prompt)
+        foreign = _build_system_prompt_translation("English", "one-step", "rtl", input_language="Japanese")
+        other_source = _build_system_prompt_translation("Korean", "one-step", "rtl", input_language="Chinese")
+        self.assertNotIn("Korean Dialogue Pauses", foreign)
+        self.assertNotIn("Korean Dialogue Pauses", other_source)
+        self.assertNotIn("Korean Dialogue Voice", foreign)
+        self.assertNotIn("Korean Dialogue Voice", other_source)
+        self.assertIn(rules, _build_rosetta_instruction("Korean", input_language="Japanese"))
+
+        cache = UnifiedCache.__new__(UnifiedCache)
+        config = TranslationConfig(input_language="Japanese", output_language="Korean", temperature=0.0)
+        old_key = cache.get_translation_cache_key(["crop"], "page", config)
+        new_key = cache.get_translation_cache_key(
+            ["crop"], "page", config, translation_rules=rules
+        )
+        self.assertNotEqual(old_key, new_key)
+
     def test_only_ocr_verified_ellipsis_or_reaction_marks_qualify(self):
         for text in ("…", "......", "<BE>！</BE>", "？\n！？", "⁉", "⋮", "・・・"):
             with self.subTest(text=text):

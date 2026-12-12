@@ -213,6 +213,7 @@ class UnifiedCache:
         previous_context_images: Optional[List[Dict[str, str]]] = None,
         previous_context_texts: Optional[List[List[str]]] = None,
         outside_text_policy: str = "",
+        translation_rules: str = "",
     ) -> Optional[str]:
         """Compute cache key for LLM translation.
 
@@ -225,6 +226,7 @@ class UnifiedCache:
             previous_context_images: Previous page context images, in request order
             previous_context_texts: Previous page OCR transcripts (oldest-to-newest)
             outside_text_policy: Classification instruction for this request
+            translation_rules: Language-pair rules that affect the translation
 
         Returns:
             str: Cache key, or None if not deterministic
@@ -275,6 +277,8 @@ class UnifiedCache:
         }
         if outside_text_policy:
             cache_params["outside_text_policy"] = outside_text_policy
+        if translation_rules:
+            cache_params["translation_rules"] = translation_rules
         if previous_context_images:
             previous_hash = hashlib.sha256(
                 "".join(

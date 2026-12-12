@@ -720,6 +720,7 @@ Use natural manga localization wording and keep sound effects concise.{special_i
         mode="two-step",
         reading_direction=config.reading_direction,
         full_page_context=False,
+        input_language=config.input_language,
     )
     response = _call_llm_endpoint(
         config,

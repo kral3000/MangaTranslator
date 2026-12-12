@@ -477,6 +477,8 @@ def get_reasoning_effort_info_text(
     provider: str, model_name: Optional[str] = None, choices: Optional[List[str]] = None
 ) -> str:
     """Get provider-specific info text for reasoning effort dropdown."""
+    if provider == "Codex":
+        return "선택한 모델이 지원하는 추론 강도입니다. 강도를 높이면 번역 시간이 길어질 수 있습니다."
     if choices is None:
         choices = []
 

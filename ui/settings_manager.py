@@ -22,7 +22,13 @@ def _codex_models(refresh: bool = False) -> List[str]:
     except Exception as exc:
         log_message(f"Could not refresh Codex models: {exc}", always_print=True)
         models = cached_codex_catalog()
-    return list(dict.fromkeys(m["model"] for m in models if not m.get("hidden")))
+    available = list(dict.fromkeys(m["model"] for m in models if not m.get("hidden")))
+    # The first available model is used only when there is no saved selection.
+    preferred = "gpt-6.3-astra"
+    if preferred in available:
+        available.remove(preferred)
+        available.insert(0, preferred)
+    return available
 
 
 PROVIDER_MODELS: Dict[str, List[str]] = {

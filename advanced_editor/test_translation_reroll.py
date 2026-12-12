@@ -39,6 +39,16 @@ class RerollBackendTest(unittest.TestCase):
         self.assertIn('やあ', self.endpoint.call_args.args[2])
         self.assertEqual(result['style'], 'gyeongsang')
 
+    def test_japanese_reroll_sends_the_korean_pause_rule_and_keeps_trailing_dots(self):
+        self.config.output_language = "Korean"
+        self.endpoint.return_value = '{"1":"그렇구나..."}'
+        result = reroll_translation("……そうなんだ", "…그렇구나", self.config)
+        prompt = self.endpoint.call_args.kwargs["system_prompt"]
+        self.assertIn("Korean Dialogue Pauses", prompt)
+        self.assertIn("Korean Dialogue Voice", prompt)
+        self.assertIn("Korean Localization", prompt)
+        self.assertEqual(result["text"], "그렇구나...")
+
     def test_custom_direction_is_one_off(self):
         request = '난처해서 얼버무리는 느낌으로, 존댓말은 유지해 줘'
         reroll_translation('ありがとう', '감사합니다', self.config, style='request', request=request)
