@@ -119,6 +119,7 @@ from advanced_editor.standalone import (
 )
 from core.ai_image_region import apply_ai_image_regions
 from core.config import DEFAULT_FLUX_KLEIN_PROMPT, DEFAULT_FLUX_KONTEXT_PROMPT
+from core.speaker_addon import SPOKEN_TAGS, YAMABUKI, speaker_profile_for, yamabuki_font
 from core.editor_package import embed_editor_package, resolve_editor_session_input
 from core.editor_session import (
     _apply_original_restore,
@@ -3913,6 +3914,12 @@ class AdvancedEditorWindow(QMainWindow):
         self.region_combo = ModernComboBox()
         self.region_combo.setProperty("inspectorField", True)
         self.region_combo.currentIndexChanged.connect(self._on_region_combo_changed)
+        self.region_combo.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.speaker_action = QAction("화자 지정", self.region_combo)
+        self.speaker_action.setCheckable(True)
+        self.speaker_action.setVisible(False)
+        self.speaker_action.triggered.connect(self._set_work_speaker)
+        self.region_combo.addAction(self.speaker_action)
         region_selector_row.addWidget(self.region_combo, 1)
         add_button = QPushButton("추가")
         add_button.clicked.connect(self.add_text_region)
@@ -5685,7 +5692,8 @@ class AdvancedEditorWindow(QMainWindow):
         from ui import settings_manager
 
         styles = settings_manager.get_saved_settings().get("tag_styles") or {}
-        target = resolve_tag_font_path(region.get("render_tag"), styles)
+        tag = region.get("render_tag")
+        target = yamabuki_font({**region, "font_manual": False}, tag) or resolve_tag_font_path(tag, styles)
         if target is None:
             self.status_label.setText("이 태그의 기본 글꼴이 없거나 파일을 찾을 수 없습니다.")
             return
@@ -5697,6 +5705,43 @@ class AdvancedEditorWindow(QMainWindow):
         self.load_selected_region_to_form()
         self.schedule_exact_preview()
         self.status_label.setText(f"{region.get('render_tag')} 태그의 기본 글꼴을 적용했습니다.")
+
+    def _work_speaker_for_region(self, region):
+        if (
+            region
+            and region.get("type") == "speech_bubble"
+            and not region.get("ai_image")
+            and region.get("render_tag") in SPOKEN_TAGS
+        ):
+            return speaker_profile_for(self.session.get("editor_character_profile_name"))
+        return None
+
+    def _set_work_speaker(self, enabled) -> None:
+        region = self.selected_region()
+        speaker = self._work_speaker_for_region(region)
+        if speaker is None:
+            return
+        history = f"{speaker.label} 화자 지정"
+        self._push_history(history if enabled else f"{history} 해제")
+        previous_font = yamabuki_font(region, region.get("render_tag"))
+        if enabled:
+            region["speaker_id"] = speaker.id
+        else:
+            region.pop("speaker_id", None)
+        if speaker.id == YAMABUKI and region.get("font_manual") is False:
+            from ui import settings_manager
+
+            styles = settings_manager.get_saved_settings().get("tag_styles") or {}
+            updated = apply_region_tag_font(region, styles)
+            if not enabled and not updated and previous_font == region.get("render", {}).get("font_dir"):
+                default_font = self._default_font_choice()
+                if default_font:
+                    region["render"]["font_dir"] = default_font
+        self._mark_region_dirty(region)
+        save_session(self.session_path, self.session)
+        self.refresh_region_list()
+        self.load_selected_region_to_form()
+        self.schedule_exact_preview()
 
     def _on_font_family_changed(self, *_args) -> None:
         family_key = self.font_family_combo.currentData()
@@ -6654,7 +6699,8 @@ class AdvancedEditorWindow(QMainWindow):
     @staticmethod
     def _translation_reroll_stamp(region):
         return (str(region.get("id")), str(region.get("source_text") or ""),
-                str(region.get("translation") or ""), bool(region.get("ai_image")))
+                str(region.get("translation") or ""), bool(region.get("ai_image")),
+                region.get("speaker_id"))
 
     def _ai_job_metadata(self, kind, region):
         stamp = self._ai_sfx_region_stamp if kind == "sfx" else self._translation_reroll_stamp
@@ -6912,12 +6958,16 @@ class AdvancedEditorWindow(QMainWindow):
                    if item is not region and not item.get("ai_image") and item.get("source_text")]
         source, tag = str(region["source_text"]), str(region.get("render_tag") or "")
         translation_config = _build_translation_config({})
+        speaker_id = region.get("speaker_id")
+        speaker = self._work_speaker_for_region(region) if speaker_id else None
+        speaker_direction = speaker.voice if speaker and speaker_id == speaker.id else ""
 
         def run(cancel, progress):
             progress("번역 응답 대기")
             return reroll_translation(
                 source, current, translation_config,
                 style=style, request=request, context=context, tag=tag,
+                speaker_direction=speaker_direction,
             )
 
         return self._submit_ai_job("translation", metadata, run)
@@ -7058,6 +7108,9 @@ class AdvancedEditorWindow(QMainWindow):
                     text = text[:34] + "..."
                 region_type = str(region.get("type") or "region")
                 type_label = "AI 식자" if region.get("ai_image") else REGION_TYPE_LABELS.get(region_type, region_type)
+                speaker = self._work_speaker_for_region(region)
+                if speaker and region.get("speaker_id") == speaker.id:
+                    type_label = speaker.label
                 self.region_combo.addItem(
                     f"{index}. {type_label} | {text or '(비어 있음)'}"
                 )
@@ -7068,6 +7121,14 @@ class AdvancedEditorWindow(QMainWindow):
 
     def load_selected_region_to_form(self) -> None:
         region = self.selected_region()
+        speaker = self._work_speaker_for_region(region)
+        self.speaker_action.setVisible(speaker is not None)
+        self.speaker_action.setChecked(bool(speaker and region.get("speaker_id") == speaker.id))
+        if speaker:
+            self.speaker_action.setText(f"화자 · {speaker.name}")
+        self.region_combo.setToolTip(
+            f"우클릭하여 {speaker.label} 화자를 지정하거나 해제할 수 있습니다." if speaker else ""
+        )
         if hasattr(self, "duplicate_action"):
             self.duplicate_action.setEnabled(region is not None and not region.get("ai_image"))
         self._syncing = True

@@ -213,6 +213,7 @@ class UnifiedCache:
         previous_context_images: Optional[List[Dict[str, str]]] = None,
         previous_context_texts: Optional[List[List[str]]] = None,
         outside_text_policy: str = "",
+        speaker_prompt: str = "",
         translation_rules: str = "",
     ) -> Optional[str]:
         """Compute cache key for LLM translation.
@@ -277,6 +278,8 @@ class UnifiedCache:
         }
         if outside_text_policy:
             cache_params["outside_text_policy"] = outside_text_policy
+        if speaker_prompt:
+            cache_params["speaker_prompt"] = speaker_prompt
         if translation_rules:
             cache_params["translation_rules"] = translation_rules
         if previous_context_images:

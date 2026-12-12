@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from core.caching import get_cache
+from core.speaker_addon import yamabuki_font
 from core.config import (
     OUTSIDE_TEXT_SELECTIVE_TAGS,
     MangaTranslatorConfig,
@@ -10993,12 +10994,12 @@ def _align_translation_results_to_items(
     provider: str,
 ) -> Tuple[List[str], List[str]]:
     """Map async translation results back onto the final render item order."""
-    buckets: Dict[Tuple[Any, ...], List[Tuple[str, str]]] = {}
+    buckets: Dict[Tuple[Any, ...], List[Tuple[str, str, Optional[str]]]] = {}
     for i, item in enumerate(source_items):
         key = _translation_item_key(item)
         translation = translations[i] if i < len(translations) else ""
         ocr_text = source_ocr_texts[i] if i < len(source_ocr_texts) else ""
-        buckets.setdefault(key, []).append((translation, ocr_text))
+        buckets.setdefault(key, []).append((translation, ocr_text, item.get("speaker_id")))
 
     aligned_translations = []
     aligned_ocr_texts = []
@@ -11007,7 +11008,9 @@ def _align_translation_results_to_items(
         key = _translation_item_key(item)
         values = buckets.get(key)
         if values:
-            translation, ocr_text = values.pop(0)
+            translation, ocr_text, speaker_id = values.pop(0)
+            if speaker_id:
+                item["speaker_id"] = speaker_id
         else:
             translation, ocr_text = missing, ""
         aligned_translations.append(translation)
@@ -11468,6 +11471,8 @@ def translate_and_render(
                     usage_output=usage_out,
                     debug=verbose,
                     outside_text_mode=outside_text_mode,
+                    character_profile_name=config.editor_character_profile_name,
+                    page_size=original_cv_image.shape[1::-1],
                 )
                 return translated, captured_ocr_texts, translatable_for_translation
 
@@ -12120,6 +12125,8 @@ def translate_and_render(
                                     ocr_texts_output=captured_ocr_texts,
                                     usage_output=usage_out,
                                     debug=verbose,
+                                    character_profile_name=config.editor_character_profile_name,
+                                    page_size=original_cv_image.shape[1::-1],
                                 )
                                 source_ocr_texts = captured_ocr_texts
                                 if ocr_texts_out is not None:
@@ -12372,6 +12379,7 @@ def translate_and_render(
                             font_maximum=384,
                         )
 
+                        entry_font_dir = yamabuki_font(item, entry_render_tag) or entry_font_dir
                         entry_cleaned_mask = entry_render_info.get("mask")
                         entry_base_mask = entry_render_info.get("base_mask")
                         if entry_cleaned_mask is None or entry_base_mask is None:
@@ -13577,6 +13585,7 @@ def translate_and_render(
                                 font_scale=font_size_scale,
                                 font_maximum=384,
                             )
+                            font_dir = yamabuki_font(bubble, render_tag) or font_dir
                             render_info = bubble_render_info_map.get(tuple(bbox))
                             bubble_color_bgr = (255, 255, 255)
                             cleaned_mask = None

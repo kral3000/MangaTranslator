@@ -21,6 +21,7 @@ from core.image.ocr_detection import (
     extract_text_with_manga_ocr,
     extract_text_with_paddle_ocr_vl,
 )
+from core.speaker_addon import apply_speaker_metadata, speaker_profile_for, speaker_prompt_for_work
 from core.text.text_processing import (
     TRANSLATION_TAGS,
     extract_translation_tag,
@@ -2438,6 +2439,8 @@ def call_translation_api_batch(
     debug: bool = False,
     *,
     outside_text_mode: str = "",
+    character_profile_name: str = "",
+    page_size: Optional[tuple[int, int]] = None,
 ) -> List[str]:
     """
     Generates prompts and calls the appropriate LLM API endpoint based on the provider and mode
@@ -2539,6 +2542,17 @@ def call_translation_api_batch(
     if hints:
         context_hints = "\nNote: " + " ".join(hints) + " Translate them accordingly."
 
+    speaker = None
+    speaker_prompt, speaker_items = ("", set())
+    if (
+        provider == "Codex" and translation_mode == "one-step"
+        and input_language == "Japanese" and output_language == "Korean"
+        and config.ocr_method == "LLM" and config.send_full_page_context and full_image_b64
+    ):
+        speaker = speaker_profile_for(character_profile_name)
+        speaker_prompt, speaker_items = speaker_prompt_for_work(
+            speaker, bubble_metadata, page_size
+        )
     cache = get_cache()
     cache_key = cache.get_translation_cache_key(
         images_b64,
@@ -2547,6 +2561,7 @@ def call_translation_api_batch(
         previous_context_images=previous_context_images,
         previous_context_texts=cleaned_previous_texts,
         outside_text_policy=outside_text_policy,
+        speaker_prompt=speaker_prompt,
         translation_rules=_korean_dialogue_rules(input_language, output_language),
     )
     cached_translation, cached_ocr_texts = cache.get_translation(cache_key)
@@ -2554,6 +2569,10 @@ def call_translation_api_batch(
         log_message("  - Using cached translation", verbose=debug)
         if ocr_texts_output is not None and cached_ocr_texts is not None:
             ocr_texts_output.extend(cached_ocr_texts)
+        if speaker_prompt:
+            cached_translation = apply_speaker_metadata(
+                cached_translation, bubble_metadata, speaker_items, speaker
+            )
         return [strip_translation_terminal_periods(text) for text in cached_translation]
 
     model_name = config.model_name
@@ -2928,7 +2947,7 @@ after `||`.
             response_text = _call_llm_endpoint(
                 config,
                 one_step_parts,
-                one_step_prompt,
+                one_step_prompt + speaker_prompt,
                 debug,
                 system_prompt=one_step_system,
                 usage_output=usage_output,
@@ -2936,6 +2955,7 @@ after `||`.
 
             extra_keys = _get_out_of_range_json_keys(response_text, total_elements)
             if extra_keys:
+                speaker_items.clear()
                 log_message(
                     "One-step response created JSON key(s) for non-input context "
                     f"image(s): {extra_keys}. Retrying once with crop images only "
@@ -3011,8 +3031,15 @@ after `||`.
                         or not should_process_outside_text_tag(outside_text_mode, source_tag)
                     ):
                         translations[i] = _PRESERVED_OUTSIDE_TEXT
+            marked_translations = None
+            if speaker_prompt:
+                if speaker_items:
+                    marked_translations = translations
+                translations = apply_speaker_metadata(
+                    translations, bubble_metadata, speaker_items, speaker
+                )
             translations = [strip_translation_terminal_periods(text) for text in translations]
-            cache.set_translation(cache_key, translations, ocr_texts=ocr_texts)
+            cache.set_translation(cache_key, marked_translations or translations, ocr_texts=ocr_texts)
             if ocr_texts_output is not None:
                 ocr_texts_output.extend(ocr_texts)
             return translations

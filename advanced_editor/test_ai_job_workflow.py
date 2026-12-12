@@ -132,6 +132,49 @@ class AiJobWorkflowTest(unittest.TestCase):
                 zoom_y = window.pan_tool_button.mapTo(toolbar, QPoint()).y()
                 self.assertEqual(positions[0].y() > zoom_y, separate_row)
 
+    def test_speaker_can_be_corrected_without_changing_a_manual_font_or_text(self):
+        from core.speaker_addon import HEART_TUNE_PROFILE, HINA, HINA_WORK_PROFILE, YAMABUKI
+
+        region = self.window.selected_region()
+        region.update(type="speech_bubble", render_tag="BN", font_manual=True)
+        font = region["render"]["font_dir"]
+        text = region["translation"]
+        for profile, speaker_id, label in (
+            (HEART_TUNE_PROFILE, YAMABUKI, "야마부키"),
+            (HINA_WORK_PROFILE, HINA, "히나"),
+        ):
+            with self.subTest(profile=profile):
+                self.window.session["editor_character_profile_name"] = profile
+                self.window.load_selected_region_to_form()
+                action = self.window.speaker_action
+                self.assertTrue(action.isVisible())
+                self.assertIn(label, action.text())
+                action.trigger()
+                self.assertEqual(region["speaker_id"], speaker_id)
+                self.assertIn(label, self.window.region_combo.currentText())
+                self.assertEqual((region["render"]["font_dir"], region["translation"]), (font, text))
+                action.trigger()
+                self.assertNotIn("speaker_id", region)
+                self.assertNotIn(label, self.window.region_combo.currentText())
+
+    def test_hina_reroll_uses_the_voice_guide_only_for_her_marked_region(self):
+        from core.speaker_addon import HINA, HINA_VOICE, HINA_WORK_PROFILE
+
+        self.window.session["editor_character_profile_name"] = HINA_WORK_PROFILE
+        region = self.window.selected_region()
+        region.update(type="speech_bubble", render_tag="BN", speaker_id=HINA)
+        self.window.load_selected_region_to_form()
+        with patch("advanced_editor.launcher._build_translation_config"), patch.object(
+            self.window, "_submit_ai_job",
+        ) as submit, patch("advanced_editor.translation_reroll.reroll_translation") as reroll:
+            self.window.start_translation_reroll()
+            submit.call_args.args[2](None, lambda _stage: None)
+            self.assertEqual(reroll.call_args.kwargs["speaker_direction"], HINA_VOICE)
+            region.pop("speaker_id")
+            self.window.start_translation_reroll()
+            submit.call_args.args[2](None, lambda _stage: None)
+            self.assertEqual(reroll.call_args.kwargs["speaker_direction"], "")
+
     def remove_test_fonts(self):
         for font_id in self.loaded_fonts:
             QFontDatabase.removeApplicationFont(font_id)

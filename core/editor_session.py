@@ -25,6 +25,7 @@ from core.editor_paths import (
     editor_batch_for_session, editor_session_context_label, related_edit_session_paths,
 )
 from core.config import MangaTranslatorConfig, RenderingConfig
+from core.speaker_addon import yamabuki_font
 from core.image.image_utils import save_image_with_compression, upscale_image
 from core.text.text_processing import extract_translation_tag, visible_editor_text
 from core.text.text_renderer import render_text_skia
@@ -277,7 +278,8 @@ def apply_region_tag_font(region: Dict[str, Any], tag_styles: Dict[str, Any]) ->
     """Sync only explicitly automatic fonts; legacy and manual choices stay intact."""
     if region.get("font_manual") is not False or region.get("ai_image"):
         return False
-    target = resolve_tag_font_path(region.get("render_tag"), tag_styles)
+    tag = region.get("render_tag")
+    target = yamabuki_font(region, tag) or resolve_tag_font_path(tag, tag_styles)
     if target is None:
         return False
     render = region.setdefault("render", {})
@@ -1380,6 +1382,7 @@ def save_pipeline_edit_session(
         tag_font_dir = resolve_tag_font_path(render_tag, config.rendering.tag_styles)
         if tag_font_dir:
             font_dir = tag_font_dir
+        font_dir = yamabuki_font(bubble, render_tag) or font_dir
         if "rotation_deg" in editor_meta:
             try:
                 rotation_deg = float(editor_meta.get("rotation_deg") or 0.0)
@@ -1432,6 +1435,7 @@ def save_pipeline_edit_session(
                 "source_text": source_ocr_texts[index] if index < len(source_ocr_texts) else "",
                 "translation": text,
                 "render_tag": render_tag or "",
+                **({"speaker_id": bubble["speaker_id"]} if bubble.get("speaker_id") else {}),
                 "font_manual": False,
                 "bbox": bbox,
                 "original_bbox": _jsonable(bubble.get("original_bbox") or bubble.get("bbox")),
