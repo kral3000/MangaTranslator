@@ -565,6 +565,8 @@ def detect_and_recognize(
 
 
 _TRANSLATION_PROVIDERS = [
+    "Codex",
+    "Google Antigravity",
     "Google",
     "OpenAI",
     "Anthropic",
@@ -639,11 +641,19 @@ def _load_saved_translation_settings() -> dict[str, Any]:
         return {}
 
 
-def _build_translation_config(settings: dict[str, Any]):
+def _build_translation_config(settings: dict[str, Any], *, reroll=False):
     from core.config import TranslationConfig
 
     saved = _load_saved_translation_settings()
     merged = dict(saved)
+    target = saved.get("reroll_provider", "follow")
+    if reroll and target not in ("follow", saved.get("provider")):
+        from ui.settings_manager import PROVIDER_MODELS
+        models = PROVIDER_MODELS.get(target) or []
+        model = (saved.get("provider_models") or {}).get(target) or (models[0] if models else None)
+        if not model:
+            raise ValueError(f"{target} 모델을 먼저 번역 설정에서 선택하고 저장해 주세요.")
+        merged.update(provider=target, model_name=model, reasoning_effort="low" if target == "Codex" else None)
     for key, value in (settings or {}).items():
         if value is None:
             continue

@@ -1546,6 +1546,18 @@ def create_layout(
                             provider_state = gr.State(
                                 value=initial_provider_value,
                             )
+                            with gr.Row():
+                                lettering_provider = gr.Dropdown(
+                                    label="AI 식자 제공자", info="고급 편집기 · 저장 후 적용", choices=["Codex", "Google Antigravity"],
+                                    value=saved_settings["lettering_provider"], filterable=False,
+                                )
+                                reroll_provider = gr.Dropdown(
+                                    label="재번역 제공자", info="제공자별 저장 모델 사용",
+                                    choices=[("번역 설정 따라가기", "follow")] + [
+                                        (name, name) for name in settings_manager.PROVIDER_MODELS
+                                    ],
+                                    value=saved_settings["reroll_provider"], filterable=False,
+                                )
                             google_api_key = gr.Textbox(
                                 label="Google AI Studio API Key",
                                 placeholder="Enter Google AI Studio API key (starts with AI...)",
@@ -1774,7 +1786,7 @@ def create_layout(
 
                             _initial_enable_web_search_visible = (
                                 config_initial_provider
-                                not in ("OpenAI-Compatible", "DeepSeek")
+                                not in ("OpenAI-Compatible", "DeepSeek", "Google Antigravity")
                             )
                             (
                                 _initial_enable_web_search_label,
@@ -1913,6 +1925,7 @@ def create_layout(
                                 step=0.05,
                                 label="Temperature",
                                 info="Controls creativity. Lower = deterministic; higher = random.",
+                                interactive=config_initial_provider != "Google Antigravity",
                                 elem_id="config_temperature",
                             )
                             top_p = gr.Slider(
@@ -1922,6 +1935,7 @@ def create_layout(
                                 step=0.05,
                                 label="Top P",
                                 info="Controls diversity. Lower = focused; higher = random.",
+                                interactive=config_initial_provider != "Google Antigravity",
                                 elem_id="config_top_p",
                             )
                             top_k = gr.Slider(
@@ -1933,7 +1947,7 @@ def create_layout(
                                 info="Limits sampling pool to top K tokens.",
                                 interactive=(
                                     config_initial_provider
-                                    not in ("OpenAI", "xAI", "DeepSeek", "Moonshot AI")
+                                    not in ("OpenAI", "xAI", "DeepSeek", "Moonshot AI", "Google Antigravity")
                                 ),
                                 elem_id="config_top_k",
                             )
@@ -3588,6 +3602,8 @@ def create_layout(
             batch_previous_context_image_count,
             batch_previous_context_text_count,
             batch_previous_context_text_mode,
+            lettering_provider,
+            reroll_provider,
         ]
 
         reset_outputs = [
@@ -3755,6 +3771,8 @@ def create_layout(
             batch_previous_context_image_count,
             batch_previous_context_text_count,
             batch_previous_context_text_mode,
+            lettering_provider,
+            reroll_provider,
         ]
 
         translate_inputs = [

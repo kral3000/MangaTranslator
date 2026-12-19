@@ -11,6 +11,7 @@ from core.validation import clamp_settings
 from utils.logging import log_message
 
 from ui.settings_path import CONFIG_FILE
+from utils.endpoints.antigravity import MODELS as AGY_MODELS
 
 
 def _codex_models(refresh: bool = False) -> List[str]:
@@ -33,6 +34,7 @@ def _codex_models(refresh: bool = False) -> List[str]:
 
 PROVIDER_MODELS: Dict[str, List[str]] = {
     "Codex": _codex_models(),
+    "Google Antigravity": AGY_MODELS,
     "Google": [
         "gemini-3.5-flash",
         "gemini-3.1-pro-preview",
@@ -122,6 +124,8 @@ DEFAULT_PROVIDER_SAMPLING = get_provider_sampling_defaults(DEFAULT_PROVIDER)
 
 DEFAULT_SETTINGS = {
     "provider": DEFAULT_PROVIDER,
+    "reroll_provider": "follow",
+    "lettering_provider": "Codex",
     "google_api_key": "",
     "google_rate_limit_enabled": False,
     "google_request_interval_seconds": 0.0,
@@ -148,6 +152,7 @@ DEFAULT_SETTINGS = {
         else None
     ),  # Default active model
     "provider_models": {
+        "Google Antigravity": AGY_MODELS[0],
         "Codex": PROVIDER_MODELS["Codex"][0] if PROVIDER_MODELS["Codex"] else None,
         "Google": PROVIDER_MODELS["Google"][0] if PROVIDER_MODELS["Google"] else None,
         "OpenAI": PROVIDER_MODELS["OpenAI"][0] if PROVIDER_MODELS["OpenAI"] else None,

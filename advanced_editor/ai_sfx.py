@@ -377,7 +377,10 @@ def finish_request(request, generated):
 def generate_sfx_patch(
     session, region, directory, cancel, progress, *, current_page=None
 ):
+    from advanced_editor.backend import _load_saved_translation_settings
     from utils.endpoints.codex_image import GenerationCancelled, generate_image
+    if _load_saved_translation_settings().get("lettering_provider") == "Google Antigravity":
+        from utils.endpoints.antigravity import generate_image
 
     complete = False
     failed = False

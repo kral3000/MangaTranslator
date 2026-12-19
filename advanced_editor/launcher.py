@@ -7043,7 +7043,7 @@ class AdvancedEditorWindow(QMainWindow):
                    for item in self.session.get("regions", [])[max(0, self.selected_index - 2):self.selected_index + 3]
                    if item is not region and not item.get("ai_image") and item.get("source_text")]
         source, tag = str(region["source_text"]), str(region.get("render_tag") or "")
-        translation_config = _build_translation_config({})
+        translation_config = _build_translation_config({}, reroll=True)
         speaker_id = region.get("speaker_id")
         speaker = self._work_speaker_for_region(region) if speaker_id else None
         speaker_direction = speaker.voice if speaker and speaker_id == speaker.id else ""

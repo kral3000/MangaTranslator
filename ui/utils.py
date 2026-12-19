@@ -106,6 +106,11 @@ def get_available_font_packs(fonts_base_dir: Path) -> Tuple[List[str], Optional[
 
 def validate_api_key(api_key: str, provider: str) -> tuple[bool, str]:
     """Validate API key format based on provider."""
+    if provider == "Google Antigravity":
+        from utils.endpoints.antigravity import executable
+        if executable():
+            return True, "Antigravity CLI is available."
+        return False, "Antigravity CLI 설치 후 agy login으로 로그인해 주세요."
     if provider == "Codex":
         npm_shim = Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
         if shutil.which("codex") or npm_shim.is_file():
@@ -750,7 +755,7 @@ def get_sampling_interactivity_for_effort(
     For DeepSeek reasoning models: only allowed when effort is 'none'.
     Returns (temp_interactive, top_p_interactive).
     """
-    if provider == "Codex":
+    if provider in ("Codex", "Google Antigravity"):
         return False, False
 
     if provider == "DeepSeek" and is_deepseek_reasoning_model(model_name):
@@ -894,6 +899,7 @@ def update_translation_ui(provider: str, _current_temp: float, ocr_method: str =
         "Z.ai",
         "Moonshot AI",
         "Codex",
+        "Google Antigravity",
     )
     top_p_interactive = provider != "Anthropic"
     temp_interactive, sampling_ok = get_sampling_interactivity_for_effort(
@@ -927,6 +933,7 @@ def update_translation_ui(provider: str, _current_temp: float, ocr_method: str =
         "OpenAI-Compatible",
         "DeepSeek",
         "Codex",
+        "Google Antigravity",
     )
     enable_web_search_label, enable_web_search_info = (
         get_enable_web_search_label_and_info(provider)
@@ -1071,7 +1078,7 @@ def update_params_for_model(
         temp_max = 1.0
         top_k_interactive = False
         top_p_interactive = False
-    elif provider in ("OpenAI", "xAI", "DeepSeek", "Moonshot AI", "Codex"):
+    elif provider in ("OpenAI", "xAI", "DeepSeek", "Moonshot AI", "Codex", "Google Antigravity"):
         top_k_interactive = False
     elif provider == "OpenRouter":
         is_openai_model = model_name and (
@@ -1132,6 +1139,7 @@ def update_params_for_model(
         "OpenAI-Compatible",
         "DeepSeek",
         "Codex",
+        "Google Antigravity",
     )
 
     enable_web_search_label, enable_web_search_info = (

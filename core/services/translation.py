@@ -1813,6 +1813,9 @@ def _call_llm_endpoint(
                 system_prompt=system_prompt,
                 debug=debug,
             )
+        elif provider == "Google Antigravity":
+            from utils.endpoints.antigravity import translate
+            return translate(model_name, api_parts, system_prompt, call_usage)
         elif provider == "Codex":
             generation_config = _build_generation_config(
                 provider, model_name, config, debug
@@ -2525,7 +2528,7 @@ def call_translation_api_batch(
         hints.append(
             f"Items [{dialogue_list_str}] are INSIDE speech bubbles; "
             "use inside-bubble or SFX tag rules when tags are requested."
-            if provider == "Codex"
+            if provider in ("Codex", "Google Antigravity")
             else f"Items [{dialogue_list_str}] contain spoken dialogue."
         )
     if osb_indices:
@@ -2534,7 +2537,7 @@ def call_translation_api_batch(
             f"Items [{osb_list_str}] are OUTSIDE speech bubbles; "
             "use outside-bubble or SFX tag rules when tags are requested. "
             "Never use inside-bubble dialogue tags for these items."
-            if provider == "Codex"
+            if provider in ("Codex", "Google Antigravity")
             else f"Items [{osb_list_str}] contain sound effects, mimetic effects, narration, or internal monologues."
         )
 
@@ -2545,7 +2548,7 @@ def call_translation_api_batch(
     speaker = None
     speaker_prompt, speaker_items = ("", set())
     if (
-        provider == "Codex" and translation_mode == "one-step"
+        provider in ("Codex", "Google Antigravity") and translation_mode == "one-step"
         and input_language == "Japanese" and output_language == "Korean"
         and config.ocr_method == "LLM" and config.send_full_page_context and full_image_b64
     ):

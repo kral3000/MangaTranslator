@@ -2498,6 +2498,8 @@ def handle_save_config_click(*args: Any) -> str:
         batch_previous_context_image_count_val,
         batch_previous_context_text_count_val,
         batch_previous_context_text_mode_val,
+        lettering_provider,
+        reroll_provider,
     ) = args
     flux_cpu_offload, flux_low_vram = flux_offload_flags(
         outside_text_flux_offload_mode_val
@@ -2760,6 +2762,7 @@ def handle_save_config_click(*args: Any) -> str:
     settings_dict["parallel_inpaint_translation"] = bool(
         parallel_inpaint_translation_val
     )
+    settings_dict.update(lettering_provider=lettering_provider, reroll_provider=reroll_provider)
     message = settings_manager.save_config(settings_dict)
     return ko(message)
 
@@ -3104,6 +3107,8 @@ def handle_reset_defaults_click(fonts_base_dir: Path) -> List[gr.update]:
         default_ui_state.batch_previous_context_image_count,
         default_ui_state.batch_previous_context_text_count,
         default_ui_state.batch_previous_context_text_mode,
+        "Codex",
+        "follow",
     ]
 
 
