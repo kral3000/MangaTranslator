@@ -25,6 +25,16 @@ def executable():
     return str(official) if official.is_file() else shutil.which("agy")
 
 
+def _console_options():
+    if os.name != "nt":
+        return {}
+    # Give CLI helpers a hidden console to inherit, even when launched from pythonw.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {"startupinfo": startup, "creationflags": subprocess.CREATE_NEW_CONSOLE}
+
+
 def _task(folder, model, prompt, cancel=None):
     cli = executable()
     if not cli:
@@ -34,7 +44,7 @@ def _task(folder, model, prompt, cancel=None):
     message = (json.dumps({"event": "user", "message": {"content": prompt}}) + "\n").encode()
     deadline = time.monotonic() + 600
     with subprocess.Popen(args, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+                          stderr=subprocess.PIPE, **_console_options()) as process:
         try:
             while True:
                 if cancel is not None and cancel.is_set():
