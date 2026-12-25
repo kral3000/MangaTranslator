@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
-from advanced_editor.ai_sfx import finish_request, generate_sfx_patch, prepare_request
+from advanced_editor.ai_sfx import _join_offset_contours, finish_request, generate_sfx_patch, prepare_request
 from advanced_editor.launcher import (
     AdvancedEditorWindow,
     _apply_region_format_adjustments,
@@ -369,6 +369,22 @@ class AiSfxTest(unittest.TestCase):
             self.assertEqual(image.getpixel((15, 15)), (255, 255, 255))
             self.assertEqual(image.getpixel((27, 27)), (0, 0, 0))
             self.assertEqual(image.getpixel((0, 0)), (255, 255, 255))
+
+    def test_displaced_contour_joins_each_edge_without_moving_lettering(self):
+        y, x = np.indices((128, 180))
+        source = np.where(x + y < 90, 225, np.where(x + y < 95, 0, 84))
+        edit = np.where(x + y < 72, 225, np.where(x + y < 77, 0, 84))
+        edit[34:55] = 255
+        edit[39:49, 20:96] = 30
+        for turns in range(4):
+            before, after = [
+                np.rot90(np.repeat(arr[:, :, None], 3, axis=2), turns).astype(np.uint8)
+                for arr in (source, edit)
+            ]
+            _join_offset_contours(before, after)
+            joined = np.rot90(after, -turns)[:, :, 0]
+            np.testing.assert_array_equal(joined[0], source[0])
+            np.testing.assert_array_equal(joined[34:55], edit[34:55])
 
     def test_screentone_retains_working_pixels_without_restoring_old_letters(self):
         y, x = np.indices((96, 128))

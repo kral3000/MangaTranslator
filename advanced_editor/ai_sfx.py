@@ -284,6 +284,86 @@ def _restore_screentone(gray, before, after, allowed):
     return keep
 
 
+def _join_offset_contours(before, result):
+    """Join displaced, parallel ink contours that enter the edit through a crop edge."""
+    for axis in (0, 1):
+        source, patch = (np.swapaxes(im, 0, axis) for im in (before, result))
+        for step in (1, -1):
+            old, new = source[::step], patch[::step]
+            height, width = old.shape[:2]
+            if height < 32 or width < 64:
+                continue
+            # Find strong transitions between two fills, not isolated strokes.
+            ref = cv2.cvtColor(old[:12], cv2.COLOR_RGB2GRAY)
+            gen = cv2.cvtColor(new[:12], cv2.COLOR_RGB2GRAY)
+            profile = cv2.blur(ref[:4], (9, 1)).mean(axis=0)
+            contrast = np.abs(profile[18:] - profile[:-18])
+            peaks = cv2.dilate(contrast, np.ones((25, 1), np.uint8)).ravel()
+            for pos in np.flatnonzero((contrast > 90) & (contrast == peaks)) + 9:
+                if pos < 22 or pos + 22 >= width:
+                    continue
+                start = max(0, pos - 54)
+                scores = cv2.matchTemplate(gen[:8, start:pos+54], ref[:8, pos-20:pos+20],
+                                           cv2.TM_CCOEFF_NORMED)[0]
+                shift = int(pos - 20 - start - scores.argmax())
+                if not 5 <= abs(shift) <= 32 or scores.max() < .87 or scores[pos-20-start] > .6:
+                    continue
+                # Work from light toward dark. Only extend a light field over
+                # excess shadow, never transplant dark ink onto new lettering.
+                direction = 1 if profile[pos-9] > profile[pos+9] else -1
+                if shift * direction <= 0:
+                    continue
+                # Track the actual black outline, requiring evidence of a straight
+                # line on both images before continuing it into the crop.
+                sample = pos + np.arange(-14, 15)
+                ink = cv2.blur(ref, (3, 1))[:, sample]
+                line = sample[ink.argmin(axis=1)]
+                slope, anchor = np.polyfit(np.arange(12), line, 1)
+                if abs(slope) > 2 or np.max(abs(line - anchor - slope*np.arange(12))) > 2:
+                    continue
+                depth = min(height // 2, 2 * abs(shift) + 16)
+                x = np.rint(anchor + slope * np.arange(depth)).astype(int)
+                strip = x[:, None] + direction * np.arange(-abs(shift)-9, 6)
+                if strip.min() < 0 or strip.max() >= width:
+                    continue
+                rows = np.arange(depth)[:, None]
+                band = new[rows, strip]
+                gray = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY)
+                ink = gray[:, 6:13].min(axis=1)
+                if np.max(ref[np.arange(12), line]) > 55:
+                    continue
+                end = np.flatnonzero(ink > 55)
+                length = int(end[0]) if end.size else depth
+                if length < 14 or length == depth:
+                    continue
+                # Restrict to the connected shadow so letters behind a white
+                # outline and unrelated details stay untouched.
+                light = max(profile[pos-9], profile[pos+9])
+                dark = np.median(gray[:12, -8:])
+                if light - dark < 75 or dark < 35:
+                    continue
+                blurred = cv2.blur(gray, (5, 3))
+                shadow = blurred < (light + dark) / 2
+                shadow[:length-2] |= blurred[:length-2] < light - 8
+                _, labels = cv2.connectedComponents(shadow.astype(np.uint8))
+                label = labels[0, 9]
+                if not label or np.any(labels[-1] == label):
+                    continue
+                # A second stroke inside the fill could be part of a glyph.
+                take = (labels == label) & (gray < 245)
+                extra_ink = (gray[:, 15:] < 25) & take[:, 15:]
+                if cv2.erode(extra_ink.astype(np.uint8), None).any():
+                    continue
+                # Reuse a short section of the real outline, extending its
+                # light fill only within the strip vacated by the shifted edge.
+                sample_y = np.arange(depth) % 6
+                donor = old[sample_y[:, None], strip[sample_y]]
+                if np.percentile(donor[:6, :-12], 5) < light - 45:
+                    continue
+                donor[:, :-11] = np.median(donor[:6, :-11], axis=(0, 1))
+                new[np.nonzero(take)[0], strip[take]] = donor[take]
+
+
 def finish_request(request, generated):
     directory = Path(request["directory"])
     working_path = directory / "working.png"
@@ -418,6 +498,10 @@ def finish_request(request, generated):
     if screen is not None:
         mask[screen] = 0
     processed = Image.composite(Image.fromarray(after), original, Image.fromarray(mask))
+    if (x1, y1, x2, y2) == (0, 0, *original.size):
+        pixels = np.array(processed)
+        _join_offset_contours(before, pixels)
+        processed = Image.fromarray(pixels)
     # Own the old text box as well, so OFF restores actual Japanese even on a cleaned page.
     ownership = np.where(mask > 0, 255, 0).astype(np.uint8)
     ownership[y1:y2, x1:x2] = 255
