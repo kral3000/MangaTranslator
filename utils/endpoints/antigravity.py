@@ -115,7 +115,16 @@ def generate_image(prompt, references, output, cancel, progress):
             names.append(name)
         result = _task(folder, "gemini-4-hydrogen-low",
                        f"Use generate_image to edit these local references in order: {', '.join(names)}. "
-                       "No shell commands. Return only the absolute generated image path.\n" + prompt, cancel)
+                       "No shell commands. Return only the absolute generated image path.\n"
+                       "Pass the following instructions verbatim to the image generator, including the style rule. "
+                       "Do not add your own font or pen description.\n"
+                       "Style rule for new lettering: unless explicitly overridden by the custom direction, "
+                       "use the visible original target lettering as the type specimen. Transfer its proportions, "
+                       "straight versus curved strokes, corner shapes, stroke endings, thickness variation, "
+                       "inner spaces and edge irregularities to legible Korean glyphs. Keep angular forms angular "
+                       "and rounded forms rounded. Do not default to smooth marker lettering or invent stylistic "
+                       "details where the source is unclear.\n"
+                       + prompt, cancel)
         conversation = str(uuid.UUID(result["conversation_id"]))
         brain = (Path.home() / ".gemini/antigravity-cli/brain" / conversation).resolve()
         images = [p for p in brain.glob("*") if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")

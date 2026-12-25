@@ -370,6 +370,39 @@ class AiSfxTest(unittest.TestCase):
             self.assertEqual(image.getpixel((27, 27)), (0, 0, 0))
             self.assertEqual(image.getpixel((0, 0)), (255, 255, 255))
 
+    def test_screentone_retains_working_pixels_without_restoring_old_letters(self):
+        y, x = np.indices((96, 128))
+        for pitch, contrast in ((3, 24), (5, 60), (7, 95)):
+            with self.subTest(pitch=pitch):
+                wave = np.cos(x * 2 * np.pi / pitch) * np.cos(y * 2 * np.pi / pitch)
+                clean = np.rint(150 + contrast * wave).astype(np.uint8)
+                original = clean.copy()
+                new = (150 - 100 * wave).astype(np.uint8)
+                original[24:72, 24:32] = 0
+                new[21:75, 68:84] = 255
+                new[24:72, 71:81] = 0
+                new[24:72, 98] = 0
+                # Solid fill with the same mean as the dots is not a screen.
+                original[36:56, 40:56] = 0
+                new[36:56, 40:56] = 150
+                Image.new("RGB", (128, 96), "white").save(self.root / "original.png")
+                Image.fromarray(original).save(self.root / "working.png")
+                Image.fromarray(new).save(self.root / "generated.png")
+                finish_request(
+                    dict(directory=self.root, target=[0, 0, 128, 96],
+                         box=[0, 0, 128, 96], prompt="test"),
+                    {"path": str(self.root / "generated.png")},
+                )
+                with Image.open(self.root / "processed.png") as output:
+                    result = np.array(output.convert("L"))
+                np.testing.assert_array_equal(result[10:28, 40:60], original[10:28, 40:60])
+                np.testing.assert_array_equal(result[40:52, 44:52], 150)
+                # The regenerated dots are out of phase. The erased strip must
+                # match the clean screen even where the original ink covered it.
+                np.testing.assert_array_equal(result[24:72, 24:32], clean[24:72, 24:32])
+                np.testing.assert_array_equal(result[21:75, 68:84], new[21:75, 68:84])
+                np.testing.assert_array_equal(result[24:72, 98], new[24:72, 98])
+
     def test_matching_artwork_at_crop_edge_retains_original_pixels(self):
         root = self.root / "edge_artwork"
         root.mkdir()

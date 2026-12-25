@@ -155,6 +155,10 @@ def prepare_request(session, region, directory, *, current_page=None):
         "levels, edge softness, existing scan noise/compression artifacts and screentone dot size. "
         "Match BOTH the Korean lettering and repaired background to that same quality; neither "
         "should look cleaner, sharper, smoother or more polished than the neighboring art. "
+        "Keep existing halftone dots in place. Where old lettering hid them, continue the "
+        "same dot grid across the gap, matching angle, pitch, alignment, dot size and contrast. "
+        "If the scan has faint, blurred or partially merged dots, reproduce that softness "
+        "at the original page scale, including on new lettering edges. "
         "Do not denoise, sharpen, invent texture, replace screentones with gray fills or improve the art. "
         "Preserve all visible anatomy, object contours and fine lines exactly, including "
         "hands, fingers and nails; do not simplify or invent them. Reconstruct ONLY "
@@ -196,6 +200,90 @@ def prepare_request(session, region, directory, *, current_page=None):
     }
 
 
+def _extend_screentone(gray, before, after, core, keep, coverage, allowed):
+    """Continue a verified dot lattice into adjacent re-screened areas only."""
+    # Chessboard distance gives the radius of a clean square of original ink.
+    donor = core & keep.astype(np.uint8)
+    donor[[0, -1], :] = donor[:, [0, -1]] = 0
+    distance = cv2.distanceTransform(donor, cv2.DIST_C, 3)
+    if distance.max() < 10:
+        return
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(donor)
+    for label in np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= 19**2) + 1:
+        x, y, w, h, _ = stats[label]
+        area = np.s_[y:y+h, x:x+w]
+        component = (labels[area] == label).astype(np.uint8)
+        _, radius, _, (u, v) = cv2.minMaxLoc(distance[area], mask=component)
+        if radius < 10:
+            continue
+        cx, cy = x + u, y + v
+        r = min(int(radius) - 1, 18)
+        sample = gray[cy-r:cy+r+1, cx-r:cx+r+1]
+        template = gray[cy-5:cy+6, cx-5:cx+6]
+        scores = cv2.matchTemplate(sample, template, cv2.TM_CCOEFF_NORMED)
+        # Require recurrence in both directions along both axes of a rotated grid.
+        scores = np.minimum.reduce([np.rot90(scores, k) for k in range(4)])
+        mid = r - 5
+        scores[mid-1:mid+2, mid-1:mid+2] = 0
+        _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
+        if score < 0.64:
+            continue
+        dx, dy = dx - mid, dy - mid
+        # Stop at new letters, outlines and panel contours. Never bridge a
+        # separate, similarly shaded region across an intervening line.
+        left, top = max(0, x - 48), max(0, y - 48)
+        roi = np.s_[top:y+h+48, left:x+w+48]
+        tone = before[cy-5:cy+6, cx-5:cx+6].mean(axis=(0, 1))
+        same = cv2.inRange(coverage[roi], tone - 15, tone + 15)
+        # A contour can average to the screen's gray along a single row.
+        # Require texture and clearance on both sides before replacing it.
+        same = cv2.erode(same, np.ones((5, 5), np.uint8))
+        residual = cv2.cvtColor(cv2.absdiff(after[roi], coverage[roi]), cv2.COLOR_RGB2GRAY)
+        same[cv2.blur(residual, (5, 5)) < 6] = 0
+        _, parts = cv2.connectedComponents(same)
+        part = parts[cy-top, cx-left]
+        if not part:
+            continue
+        rows, cols = np.nonzero((parts == part) & ~keep[roi] & (allowed[roi] > 0))
+        if not rows.size:
+            continue
+        rows += top
+        cols += left
+        # Bring each pixel back to its equivalent position in the source tile.
+        px, py = cols - cx, rows - cy
+        length2 = dx * dx + dy * dy
+        i = np.rint((px * dx + py * dy) / length2).astype(np.int32)
+        j = np.rint((py * dx - px * dy) / length2).astype(np.int32)
+        after[rows, cols] = before[rows - i * dy - j * dx, cols - i * dx + j * dy]
+
+
+def _restore_screentone(gray, before, after, allowed):
+    """Repair erased gaps in place and return the mask of intact source dots."""
+    # A screen oscillates around a nearly even tone. Require several peaks
+    # of both signs so an isolated line against white paper cannot qualify.
+    def coverage(image):
+        return cv2.blur(cv2.blur(image, (5, 5)), (5, 5))
+
+    mean = coverage(gray)
+    dark = cv2.compare(cv2.subtract(mean, gray), 9, cv2.CMP_GT)
+    light = cv2.compare(cv2.subtract(gray, mean), 9, cv2.CMP_GT)
+    spread = cv2.morphologyEx(mean, cv2.MORPH_GRADIENT, np.ones((7, 7), np.uint8))
+    density = cv2.min(cv2.blur(dark, (9, 9)), cv2.blur(light, (9, 9)))
+    core = ((density >= 24) & (spread < 24)).astype(np.uint8)
+    core = cv2.erode(core, np.ones((5, 5), np.uint8))
+    if not core.any():
+        return None
+    screen = cv2.dilate(core, np.ones((13, 13), np.uint8)) > 0
+    # Compare local ink coverage, not individual dots. Leave a margin around
+    # added/removed strokes, outlines and restored artwork, including color.
+    generated_mean = coverage(after)
+    drift = cv2.absdiff(coverage(before), generated_mean)
+    stable = cv2.inRange(drift, (0, 0, 0), (18, 18, 18))
+    keep = screen & (cv2.erode(stable, None) != 0)
+    _extend_screentone(gray, before, after, core, keep, generated_mean, allowed)
+    return keep
+
+
 def finish_request(request, generated):
     directory = Path(request["directory"])
     working_path = directory / "working.png"
@@ -226,26 +314,13 @@ def finish_request(request, generated):
         tx1, ty1, tx2, ty2 = request["target"]
         tx1, tx2 = tx1 + content_box[0], tx2 + content_box[0]
         ty1, ty2 = ty1 + content_box[1], ty2 + content_box[1]
-        outside = np.ones(before_canvas.shape[:2], dtype=bool)
+        # Equivalent channel thresholds without signed full-canvas temporaries.
+        added_ink = cv2.inRange(before_canvas, (221,)*3, (255,)*3)
+        added_ink &= ~cv2.inRange(after_canvas, (190,)*3, (255,)*3)
+        added_ink &= ~cv2.inRange(cv2.absdiff(after_canvas, before_canvas), (0,)*3, (64,)*3)
         # One pixel only absorbs resampling fringes, not letter strokes.
-        outside[max(0, ty1 - 1) : ty2 + 1, max(0, tx1 - 1) : tx2 + 1] = False
-        added_ink = (
-            outside
-            & (np.min(before_canvas, axis=2) > 220)
-            & (np.min(after_canvas, axis=2) < 190)
-            & (
-                np.max(
-                    np.abs(
-                        after_canvas.astype(np.int16) - before_canvas.astype(np.int16)
-                    ),
-                    axis=2,
-                )
-                > 64
-            )
-        )
-        count, _, stats, _ = cv2.connectedComponentsWithStats(
-            added_ink.astype(np.uint8)
-        )
+        added_ink[max(0, ty1 - 1) : ty2 + 1, max(0, tx1 - 1) : tx2 + 1] = 0
+        count, _, stats, _ = cv2.connectedComponentsWithStats(added_ink)
         if count > 1 and np.any(stats[1:, cv2.CC_STAT_AREA] >= 12):
             raise ValueError(
                 "생성한 글자나 그림이 지정한 박스 밖으로 넘쳤습니다. 잘라서 적용하지 않았습니다. 실패 결과를 확인해 주세요."
@@ -265,11 +340,14 @@ def finish_request(request, generated):
     ] = 255
     # Fit the unchanged surroundings first; lettering itself must not drive alignment.
     surroundings = 255 - cv2.dilate(allowed, np.ones((9, 9), np.uint8))
-    orb = cv2.ORB_create(nfeatures=1000)
     gray_before = cv2.cvtColor(before, cv2.COLOR_RGB2GRAY)
-    gray_after = cv2.cvtColor(after, cv2.COLOR_RGB2GRAY)
-    key_a, desc_a = orb.detectAndCompute(gray_before, surroundings)
-    key_b, desc_b = orb.detectAndCompute(gray_after, surroundings)
+    # A tight selection has no surrounding pixels to match.
+    desc_a = desc_b = None
+    if cv2.countNonZero(surroundings):
+        orb = cv2.ORB_create(nfeatures=1000)
+        gray_after = cv2.cvtColor(after, cv2.COLOR_RGB2GRAY)
+        key_a, desc_a = orb.detectAndCompute(gray_before, surroundings)
+        key_b, desc_b = orb.detectAndCompute(gray_after, surroundings)
     if desc_a is not None and desc_b is not None:
         matches = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(desc_b, desc_a, k=2)
         good = [
@@ -295,10 +373,10 @@ def finish_request(request, generated):
                     )
     generated_pixels = after
     after = preserve_boundary_artwork(before, after, allowed)
+    screen = _restore_screentone(gray_before, before, after, allowed)
     # Ignore small tonal drift, retain letter contours, never paste the generated rectangle.
-    difference = np.max(
-        np.abs(after.astype(np.int16) - before.astype(np.int16)), axis=2
-    )
+    r, g, b = cv2.split(cv2.absdiff(after, before))
+    difference = cv2.max(cv2.max(r, g), b)
     changed = ((difference > 24) & (allowed > 0)).astype(np.uint8) * 255
     if np.count_nonzero(changed) < 10:
         # A new faint stroke can touch a large edge-connected drawing and get
@@ -326,6 +404,8 @@ def finish_request(request, generated):
             after = before.copy()
             after[recovered] = generated_pixels[recovered]
             changed = recovered.astype(np.uint8) * 255
+    if screen is not None:
+        changed[screen] = 0
     if np.count_nonzero(changed) < 10:
         raise ValueError(
             "식자 결과의 변경 영역을 찾지 못했습니다. 적용하지 않았습니다."
@@ -335,6 +415,8 @@ def finish_request(request, generated):
     # Feather outside the changed contours only; blending inside brings erased ink back.
     mask[changed > 0] = 255
     mask[allowed == 0] = 0
+    if screen is not None:
+        mask[screen] = 0
     processed = Image.composite(Image.fromarray(after), original, Image.fromarray(mask))
     # Own the old text box as well, so OFF restores actual Japanese even on a cleaned page.
     ownership = np.where(mask > 0, 255, 0).astype(np.uint8)
